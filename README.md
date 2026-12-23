@@ -1,17 +1,27 @@
-<p align="center">
-  <img src="src/main/resources/logo.png" alt="BerryCore: Building Tools Logo" width="220" />
-</p>
+<div align="center">
 
-<p align="center">
-  <a href="#berrycore-building-tools">English</a> | <a href="#黑莓核心的建築工具berrycore-building-tools">繁體中文</a>
-</p>
-
-# [CurseForge](https://www.curseforge.com/minecraft/mc-mods/berrycore-building-tools)
+<img src="src/main/resources/logo.png" alt="BerryCore: Building Tools Logo" width="180" />
 
 # BerryCore: Building Tools
+### 【黑莓】核心的建築工具
 
-> **Press `B` and turn your entire world into a 3D canvas.**  
-> A lightweight, real-time in-game building editor crafted for **Minecraft 1.21.1 (NeoForge)**.
+Press `B` and turn your entire world into a 3D canvas.  
+A lightweight, real-time, in-game building editor for Minecraft 1.21.1 (NeoForge).
+
+[![CurseForge](https://img.shields.io/badge/CurseForge-Mod%20Page-F16436?style=for-the-badge&logo=curseforge&logoColor=white)](https://www.curseforge.com/minecraft/mc-mods/berrycore-building-tools)
+[![GitHub Release](https://img.shields.io/badge/GitHub-Release-5846B2?style=for-the-badge&logo=github&logoColor=white)](https://github.com/blackberry-76/berrycore-building-tool/releases/tag/0.1.0)
+[![Minecraft](https://img.shields.io/badge/Minecraft-1.21.1-62B47A?style=for-the-badge)](https://www.minecraft.net/)
+[![NeoForge](https://img.shields.io/badge/NeoForge-21.1.219%2B-D96B27?style=for-the-badge)](https://neoforged.net/)
+[![Version](https://img.shields.io/badge/Version-0.1.0-7356C8?style=for-the-badge)](https://github.com/blackberry-76/berrycore-building-tool/releases/tag/0.1.0)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
+
+**[English](#english)** • **[繁體中文](#繁體中文)** • **[Download / 下載](https://github.com/blackberry-76/berrycore-building-tool/releases/tag/0.1.0)**
+
+</div>
+
+---
+
+## English
 
 Tired of placing blocks one by one, yet finding external world editors too heavy and chat commands too tedious?  
 **BerryCore: Building Tools** brings the fluidity of a modern 3D modeling workspace directly inside Minecraft with a clean dark UI and intuitive mouse controls — **standalone, zero dependencies, and engineered to keep your server lag-free.**
@@ -39,14 +49,14 @@ Tired of placing blocks one by one, yet finding external world editors too heavy
    Features an intuitive **3-step Box Fill** (pick two base corners → drag mouse vertically for height → click to confirm) and a **Flood Fill** supporting up to 500,000 connected blocks within a 96-block radius — complete with Surface and Cover modes.
 3. **Pillar**  
    Click and drag upward on any block to raise round or square pillars layer by layer. Horizontal coordinates stay locked while dragging so shaky hands never skew your build.
-4. **Shape**  
-   Place **Floors, Walls (auto-snapped to E/W or N/S), Boxes, Flat/Vertical Circles, and Spheres** in either Solid or Hollow variants.
-5. **Select**  
+4. **Select**  
    3-step region selection with instant **Fill (`Enter`)**, **Clear (`Delete`)**, **Copy (`Ctrl+C`)**, or direct saving to your built-in Library.
-6. **Paste**  
+5. **Paste**  
    Live 3D ghost preview (automatically culls hidden interior blocks for high FPS) with 90° rotation (`R`), X/Z flipping (`X` / `Z`), and a toggle for pasting with or without air.
-7. **Pick**  
+6. **Pick**  
    Click any block to copy both the block and its exact state/orientation. Middle-click or `Alt + LMB` works from any tool.
+7. **Shape**  
+   Place **Floors, Walls (auto-snapped to E/W or N/S), Boxes, Flat/Vertical Circles, and Spheres** in either Solid or Hollow variants.
 
 ### Built for Builders
 
@@ -60,9 +70,10 @@ Tired of placing blocks one by one, yet finding external world editors too heavy
 * **Permissions**: OP Level 2 required (enable cheats in singleplayer worlds)
 * **Development Note**: This mod was developed with AI assistance.
 
+
 ---
 
-# 【黑莓】核心的建築工具（BerryCore: Building Tools）
+## 繁體中文
 
 > **按一下 `B`，把整個世界變成你的立體畫布。**  
 > 專為 **Minecraft 1.21.1 (NeoForge)** 打造的輕量級遊戲內即時建圖編輯器。
@@ -93,14 +104,14 @@ Tired of placing blocks one by one, yet finding external world editors too heavy
    提供直覺的**三步驟框選填滿**（點兩角定底面 → 上下移動滑鼠拉高度 → 點擊確認），以及最大 50 萬格、半徑 96 格的**智慧油漆桶**，同樣支援表面與覆蓋模式。
 3. **柱子 (Pillar)**  
    按住方塊往上拉，圓柱或方柱立刻逐層長高；拖曳期間自動鎖定水平座標，手抖也不會歪。
-4. **形狀 (Shape)**  
-   內建**地板、牆面（自動對齊東西 / 南北）、方形、平放 / 直立圓形、球體**，支援實心與空心切換，蓋圓頂、拉城牆幾秒搞定。
-5. **選取 (Select)**  
+4. **選取 (Select)**  
    三步驟快速框選區域，支援一鍵填滿 (`Enter`)、清空 (`Delete`)、複製 (`Ctrl+C`)，或直接存入右側素材庫。
-6. **貼上 (Paste)**  
+5. **貼上 (Paste)**  
    即時 3D 鬼影預覽（自動剔除內部不可見方塊以維持高幀率），支援 `R` 旋轉 90°、`X` 左右翻轉、`Z` 前後翻轉，並可自由選擇是否連空氣一起貼。
-7. **取色 (Pick)**  
+6. **取色 (Pick)**  
    點擊方塊即可連同**方塊狀態與朝向**一併吸取；在任何工具下按滑鼠中鍵或 `Alt + 左鍵` 都能隨時快速取色。
+7. **形狀 (Shape)**  
+   內建**地板、牆面（自動對齊東西 / 南北）、方形、平放 / 直立圓形、球體**，支援實心與空心切換，蓋圓頂、拉城牆幾秒搞定。
 
 ### 專為建築師打磨的實用細節
 
@@ -113,3 +124,10 @@ Tired of placing blocks one by one, yet finding external world editors too heavy
 * **載入器**：NeoForge 21.1+
 * **權限**：需要 OP 權限（等級 2，單人世界請開啟作弊）
 * **開發說明**：本模組於開發過程中使用 AI 輔助製作。
+
+---
+
+## License / 授權
+
+This project is licensed under the **[MIT License](LICENSE)**.  
+本專案使用 **[MIT License](LICENSE)** 授權。
