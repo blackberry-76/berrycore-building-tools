@@ -6,6 +6,8 @@
   <a href="#berrycore-building-tools">English</a> | <a href="#黑莓核心的建築工具berrycore-building-tools">繁體中文</a>
 </p>
 
+# [CurseForge](https://www.curseforge.com/minecraft/mc-mods/berrycore-building-tools)
+
 # BerryCore: Building Tools
 
 > **Press `B` and turn your entire world into a 3D canvas.**  
