@@ -6,13 +6,13 @@
 ### 【黑莓】核心的建築工具
 
 Press `B` and turn your entire world into a 3D canvas.  
-A lightweight, real-time, in-game building editor for Minecraft 1.21.1 (NeoForge).
+A lightweight, real-time, in-game building editor for Minecraft 26.4.1 (beta) (NeoForge).
 
 [![CurseForge](https://img.shields.io/badge/CurseForge-Mod%20Page-F16436?style=for-the-badge&logo=curseforge&logoColor=white)](https://www.curseforge.com/minecraft/mc-mods/berrycore-building-tools)
 [![GitHub Release](https://img.shields.io/badge/GitHub-Release%200.1.0-5846B2?style=for-the-badge&logo=github&logoColor=white)](https://github.com/blackberry-76/berrycore-building-tools/releases/tag/0.1.0)
-[![Minecraft](https://img.shields.io/badge/Minecraft-1.21.1-62B47A?style=for-the-badge)](https://www.minecraft.net/)
-[![NeoForge](https://img.shields.io/badge/NeoForge-21.1.219%2B-D96B27?style=for-the-badge)](https://neoforged.net/)
-[![Version](https://img.shields.io/badge/Source-0.2.0-7356C8?style=for-the-badge)](https://github.com/blackberry-76/berrycore-building-tools/tree/main)
+[![Minecraft](https://img.shields.io/badge/Minecraft-26.4.1-62B47A?style=for-the-badge)](https://www.minecraft.net/)
+[![NeoForge](https://img.shields.io/badge/NeoForge-26.4.1.4--beta-D96B27?style=for-the-badge)](https://neoforged.net/)
+[![Version](https://img.shields.io/badge/Source-0.2.0-7356C8?style=for-the-badge)](https://github.com/blackberry-76/berrycore-building-tools/tree/26.4.1-beta)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
 
 **[English](#english)** • **[繁體中文](#繁體中文)** • **[Existing Release / 舊版下載](https://github.com/blackberry-76/berrycore-building-tools/releases/tag/0.1.0)**
@@ -22,6 +22,8 @@ A lightweight, real-time, in-game building editor for Minecraft 1.21.1 (NeoForge
 ---
 
 **Source branches / 原始碼分支:** [1.21.1 (stable)](https://github.com/blackberry-76/berrycore-building-tools/tree/main) • [26.4.1 (beta)](https://github.com/blackberry-76/berrycore-building-tools/tree/26.4.1-beta)
+
+> Experimental 26.4.1 port under testing. / 26.4.1 移植測試中。
 
 ## English
 
@@ -67,8 +69,8 @@ Tired of placing blocks one by one, yet finding external world editors too heavy
 * **Modded Block Catalog (`Tab` / `Ctrl+F`)**: Automatically indexes vanilla and all installed modded blocks (Create, Yuushya, etc.) by mod and creative tab, with instant search by name or block ID.
 
 ### Requirements & Disclosure
-* **Minecraft**: 1.21.1
-* **Mod Loader**: NeoForge 21.1+
+* **Minecraft**: 26.4.1
+* **Mod Loader**: NeoForge 26.4.1+
 * **Permissions**: OP Level 2 required (enable cheats in singleplayer worlds)
 * **Development Note**: This mod was developed with AI assistance.
 
@@ -77,7 +79,7 @@ Tired of placing blocks one by one, yet finding external world editors too heavy
 ## 繁體中文
 
 > **按一下 `B`，把整個世界變成你的立體畫布。**  
-> 專為 **Minecraft 1.21.1 (NeoForge)** 打造的輕量級遊戲內即時建圖編輯器。
+> 專為 **Minecraft 26.4.1 (NeoForge)** 打造的輕量級遊戲內即時建圖編輯器。
 
 厭倦了一格一格慢慢疊方塊，卻又覺得外部地圖編輯器太笨重、指令太難背嗎？  
 **【黑莓】核心的建築工具**讓你不必離開遊戲，以極簡深色介面與直覺的滑鼠操作，在遊戲內直接享受如專業 3D 建模工具般的建築體驗——**零前置依賴、開箱即用，大範圍施工也不會卡頓。**
@@ -121,8 +123,8 @@ Tired of placing blocks one by one, yet finding external world editors too heavy
 * **全模組方塊目錄 (`Tab` / `Ctrl+F`)**：自動收錄原版與所有已安裝模組（如 Create、Yuushya 等）的方塊，依模組與創造模式分頁分類，支援名稱或 ID 即時搜尋。
 
 ### 環境需求與開發說明
-* **Minecraft**：1.21.1
-* **載入器**：NeoForge 21.1+
+* **Minecraft**：26.4.1
+* **載入器**：NeoForge 26.4.1+
 * **權限**：需要 OP 權限（等級 2，單人世界請開啟作弊）
 * **開發說明**：本模組於開發過程中使用 AI 輔助製作。
 

@@ -5,6 +5,7 @@ import com.blackberry.spbuilding.network.SpStatusPayload;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.BlockGetter;
@@ -19,11 +20,10 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+import net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
-import org.lwjgl.glfw.GLFW;
 
 /**
  * 編輯器的 client 端：開編輯器的按鍵（預設 B）、server 送來的狀態、每一幀的鏡頭矩陣（滑鼠 → 世界的射線）、世界裡的預覽。
@@ -31,6 +31,7 @@ import org.lwjgl.glfw.GLFW;
 @EventBusSubscriber(modid = SpBuilding.MOD_ID, value = Dist.CLIENT)
 public final class SpEditorClient {
 
+    public static final KeyMapping.Category KEY_CATEGORY = new KeyMapping.Category(SpBuilding.id("main"));
     public static KeyMapping openKey;
 
     /** server 送來的狀態 */
@@ -45,7 +46,8 @@ public final class SpEditorClient {
     private SpEditorClient() {}
 
     static void register(RegisterKeyMappingsEvent event) {
-        openKey = new KeyMapping("key.berry_sp_building.open", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_B, "key.categories.berry_sp_building");
+        event.registerCategory(KEY_CATEGORY);
+        openKey = new KeyMapping("key.berry_sp_building.open", InputConstants.Type.KEYBOARD, InputConstants.KEY_B, KEY_CATEGORY);
         event.register(openKey);
     }
 
@@ -71,7 +73,7 @@ public final class SpEditorClient {
         Minecraft mc = Minecraft.getInstance();
         if (openKey == null) return;
         while (openKey.consumeClick()) {
-            if (mc.player != null && mc.screen == null) mc.setScreen(new SpEditorScreen());
+            if (mc.player != null && mc.gui.screen() == null) mc.gui.setScreen(new SpEditorScreen());
         }
     }
 
@@ -86,15 +88,13 @@ public final class SpEditorClient {
     }
 
     @SubscribeEvent
-    public static void onRenderLevel(RenderLevelStageEvent e) {
-        if (!(Minecraft.getInstance().screen instanceof SpEditorScreen screen)) return;
-        if (e.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
-            cam = e.getCamera().getPosition();
-            Matrix4f vp = new Matrix4f(e.getProjectionMatrix()).mul(e.getModelViewMatrix());
-            invVp = Math.abs(vp.determinant()) > 1e-12f ? vp.invert() : null;
-        } else if (e.getStage() == RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
-            screen.renderWorld(e);
-        }
+    public static void onSubmitGeometry(SubmitCustomGeometryEvent e) {
+        if (!(Minecraft.getInstance().gui.screen() instanceof SpEditorScreen screen)) return;
+        CameraRenderState cs = e.getLevelRenderState().cameraRenderState;
+        cam = cs.pos;
+        Matrix4f vp = new Matrix4f(cs.projectionMatrix).mul(cs.viewRotationMatrix);
+        invVp = Math.abs(vp.determinant()) > 1e-12f ? vp.invert() : null;
+        screen.renderWorld(e);
     }
 
     /**
@@ -103,7 +103,7 @@ public final class SpEditorClient {
      */
     public static Vec3 overviewCamera(BlockGetter level, Entity entity, float partialTick) {
         Minecraft mc = Minecraft.getInstance();
-        if (!(mc.screen instanceof SpEditorScreen) || entity != mc.player) return null;
+        if (!(mc.gui.screen() instanceof SpEditorScreen) || entity != mc.player) return null;
         double d = SpEditorScreen.camDistNow;
         if (d < 0.5) return null;
         Vec3 eye = entity.getEyePosition(partialTick);
@@ -116,7 +116,7 @@ public final class SpEditorClient {
         return want;
     }
 
-    /** GUI 座標 → 從鏡頭出發的方向（單位向量）；還沒有矩陣 = null */
+    /** GUI 座標 → 從鏡頭出發的方向（單位向量）；26.4.1 使用 Reversed-Z（z=1 近平面、z=0.5 較遠），OpenGL/Vulkan 皆適用 */
     static Vec3 ray(double gx, double gy) {
         Matrix4f inv = invVp;
         if (inv == null) return null;
@@ -125,8 +125,8 @@ public final class SpEditorClient {
         if (sw <= 0 || sh <= 0) return null;
         float nx = (float) (gx / sw * 2.0 - 1.0);
         float ny = (float) (1.0 - gy / sh * 2.0);
-        Vector3f near = inv.transformProject(nx, ny, -1f, new Vector3f());
-        Vector3f far = inv.transformProject(nx, ny, 1f, new Vector3f());
+        Vector3f near = inv.transformProject(nx, ny, 1.0f, new Vector3f());
+        Vector3f far = inv.transformProject(nx, ny, 0.5f, new Vector3f());
         Vec3 d = new Vec3(far.x - near.x, far.y - near.y, far.z - near.z);
         return d.lengthSqr() < 1e-12 ? null : d.normalize();
     }

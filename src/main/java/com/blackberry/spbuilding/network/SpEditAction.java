@@ -29,9 +29,9 @@ public record SpEditAction(int op, int stroke, long a, long b, int state, int sh
             long a = b.readLong(), bb = b.readLong();
             int state = ByteBufCodecs.VAR_INT.decode(b);
             int shape = b.readByte(), special = b.readByte();
-            int size = Math.max(1, Math.min(64, ByteBufCodecs.VAR_INT.decode(b)));
-            int height = Math.max(1, Math.min(64, ByteBufCodecs.VAR_INT.decode(b)));
-            int density = Math.max(0, Math.min(100, (int) b.readByte()));
+            int size = Math.clamp(ByteBufCodecs.VAR_INT.decode(b), 1, 64);
+            int height = Math.clamp(ByteBufCodecs.VAR_INT.decode(b), 1, 64);
+            int density = Math.clamp((int) b.readByte(), 0, 100);
             boolean erase = b.readBoolean();
             long seed = b.readLong();
             int rot = b.readByte() & 3, mirror = b.readByte() & 3;

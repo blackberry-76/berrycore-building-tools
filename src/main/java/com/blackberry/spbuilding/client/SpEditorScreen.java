@@ -11,21 +11,25 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.LightTexture;
-import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.block.BlockModelRenderState;
+import net.minecraft.client.renderer.block.model.BlockDisplayContext;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -47,9 +51,8 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.neoforged.fml.loading.FMLPaths;
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
-import org.lwjgl.glfw.GLFW;
+import net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent;
+import net.neoforged.neoforge.client.network.ClientPacketDistributor;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -57,6 +60,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -222,8 +226,8 @@ public final class SpEditorScreen extends Screen {
         if (opened) return;
         opened = true;
         Minecraft mc = Minecraft.getInstance();
-        prevHideGui = mc.options.hideGui;
-        mc.options.hideGui = true;
+        prevHideGui = mc.gui.hud.isHidden();
+        if (!prevHideGui) mc.gui.hud.toggle();
         loadRecent();
         SpBlockCatalog.ensure();
         LocalPlayer p = mc.player;
@@ -235,9 +239,9 @@ public final class SpEditorScreen extends Screen {
         }
         camDistNow = 0f;
         if (overview) setOverview(true);
-        PacketDistributor.sendToServer(SpEditAction.simple(SpEditAction.HELLO));
+        ClientPacketDistributor.sendToServer(SpEditAction.simple(SpEditAction.HELLO));
         // 進編輯器切成觀察者（穿牆、不會被打），關掉時 server 切回原本的模式
-        PacketDistributor.sendToServer(SpEditAction.mode(true));
+        ClientPacketDistributor.sendToServer(SpEditAction.mode(true));
     }
 
     private static void setOverview(boolean on) {
@@ -252,12 +256,12 @@ public final class SpEditorScreen extends Screen {
     @Override
     public void removed() {
         Minecraft mc = Minecraft.getInstance();
-        mc.options.hideGui = prevHideGui;
+        if (mc.gui.hud.isHidden() != prevHideGui) mc.gui.hud.toggle();
         for (KeyMapping k : walkKeys(mc)) k.setDown(false);
         if (prevFlySpeed >= 0 && mc.player != null) mc.player.getAbilities().setFlyingSpeed(prevFlySpeed);
         saveRecent();
         // 斷線 / 換世界時已經沒有連線：server 在玩家離線時自己切回去
-        if (mc.getConnection() != null) PacketDistributor.sendToServer(SpEditAction.mode(false));
+        if (mc.getConnection() != null) ClientPacketDistributor.sendToServer(SpEditAction.mode(false));
         super.removed();
     }
 
@@ -265,7 +269,7 @@ public final class SpEditorScreen extends Screen {
     public boolean isPauseScreen() { return false; }
 
     @Override
-    public void renderBackground(GuiGraphics g, int mx, int my, float partial) {
+    public void extractBackground(GuiGraphicsExtractor g) {
         // 不要變暗 / 模糊：後面就是要編輯的世界
     }
 
@@ -302,7 +306,7 @@ public final class SpEditorScreen extends Screen {
             double fx = -Mth.sin(yaw), fz = Mth.cos(yaw);
             double vx = fx * fwd + fz * side, vz = fz * fwd - fx * side;
             double len = Math.sqrt(vx * vx + vz * vz);
-            double speed = Mth.clamp(0.25 + camDistNow / 80.0, 0.25, 1.5) * (physDown(mc.options.keySprint) ? 2.0 : 1.0);
+            double speed = Math.clamp(0.25 + camDistNow / 80.0, 0.25, 1.5) * (physDown(mc.options.keySprint) ? 2.0 : 1.0);
             Vec3 dm = pl.getDeltaMovement();
             pl.setDeltaMovement(vx / len * speed, pl.getAbilities().flying ? 0.0 : dm.y, vz / len * speed);
         }
@@ -310,7 +314,7 @@ public final class SpEditorScreen extends Screen {
         LocalPlayer p = mc.player;
         if (p != null) {
             if (prevFlySpeed < 0) prevFlySpeed = p.getAbilities().getFlyingSpeed();
-            float mul = overview ? Mth.clamp(1f + camDistNow / 32f, 1f, 3f) : 1f;
+            float mul = overview ? Math.clamp(1f + camDistNow / 32f, 1f, 3f) : 1f;
             p.getAbilities().setFlyingSpeed(prevFlySpeed * mul);
         }
     }
@@ -318,9 +322,13 @@ public final class SpEditorScreen extends Screen {
     /** 這個鍵現在實體上有沒有按著（編輯器開著時原版不會更新按鍵狀態，自己讀） */
     private static boolean physDown(KeyMapping k) {
         InputConstants.Key key = k.getKey();
-        return key.getType() == InputConstants.Type.KEYSYM
-                && InputConstants.isKeyDown(Minecraft.getInstance().getWindow().getWindow(), key.getValue());
+        return key.getType() == InputConstants.Type.KEYBOARD
+                && InputConstants.isKeyDown(key.getValue());
     }
+
+    private static boolean hasAltDown() { return Minecraft.getInstance().hasAltDown(); }
+    private static boolean hasShiftDown() { return Minecraft.getInstance().hasShiftDown(); }
+    private static boolean hasControlDown() { return Minecraft.getInstance().hasControlDown(); }
 
     private static KeyMapping[] walkKeys(Minecraft mc) {
         return new KeyMapping[]{mc.options.keyUp, mc.options.keyDown, mc.options.keyLeft, mc.options.keyRight,
@@ -625,7 +633,7 @@ public final class SpEditorScreen extends Screen {
     // ── 送給 server ─────────────────────────────────────────────
 
     private static void send(SpEditAction a) {
-        PacketDistributor.sendToServer(a);
+        ClientPacketDistributor.sendToServer(a);
     }
 
     private static SpEditAction action(int op, BlockPos a, BlockPos b, int strokeId, long seed, boolean er, int sp) {
@@ -755,25 +763,25 @@ public final class SpEditorScreen extends Screen {
                 Vec3 n = Vec3.directionFromRotation(0f, pl.getYRot());
                 shLiveAxis = Math.abs(n.x) > Math.abs(n.z) ? 0 : 2;
                 double du = shLiveAxis == 0 ? h.z - c.z : h.x - c.x, dv = h.y - c.y;
-                shLiveR = Mth.clamp((int) Math.round(Math.sqrt(du * du + dv * dv)), 0, MAX_R);
+                shLiveR = Math.clamp((int) Math.round(Math.sqrt(du * du + dv * dv)), 0, MAX_R);
                 shLive = shA;
                 return;
             }
             Vec3 h = axisPlaneHit(mx, my, c, 1);
             if (h == null) return;
-            int x = Mth.clamp(Mth.floor(h.x), shA.getX() - 256, shA.getX() + 256);
-            int z = Mth.clamp(Mth.floor(h.z), shA.getZ() - 256, shA.getZ() + 256);
+            int x = Math.clamp(Mth.floor(h.x), shA.getX() - 256, shA.getX() + 256);
+            int z = Math.clamp(Mth.floor(h.z), shA.getZ() - 256, shA.getZ() + 256);
             if (shForm == S_WALL) {
                 if (Math.abs(x - shA.getX()) >= Math.abs(z - shA.getZ())) z = shA.getZ();
                 else x = shA.getX();
             }
             shLive = new BlockPos(x, shA.getY(), z);
             double dx = h.x - c.x, dz = h.z - c.z;
-            shLiveR = Mth.clamp((int) Math.round(Math.sqrt(dx * dx + dz * dz)), 0, MAX_R);
+            shLiveR = Math.clamp((int) Math.round(Math.sqrt(dx * dx + dz * dz)), 0, MAX_R);
         } else if (!shManual) {
             Vec3 m = new Vec3((shA.getX() + shB.getX()) / 2.0 + 0.5, shA.getY() + 0.5, (shA.getZ() + shB.getZ()) / 2.0 + 0.5);
             Vec3 h = planeHit(mx, my, m);
-            if (h != null) shTop = Mth.clamp(Mth.floor(h.y), shA.getY() - 256, shA.getY() + 256);
+            if (h != null) shTop = Math.clamp(Mth.floor(h.y), shA.getY() - 256, shA.getY() + 256);
         }
     }
 
@@ -841,7 +849,7 @@ public final class SpEditorScreen extends Screen {
         if (!boxTool() || boxA == null || boxB == null || boxManual || overUi) return;
         Vec3 c = new Vec3((boxA.getX() + boxB.getX()) / 2.0 + 0.5, boxA.getY() + 0.5, (boxA.getZ() + boxB.getZ()) / 2.0 + 0.5);
         Vec3 h = planeHit(mx, my, c);
-        if (h != null) boxTop = Mth.clamp(Mth.floor(h.y), boxA.getY() - 256, boxA.getY() + 256);
+        if (h != null) boxTop = Math.clamp(Mth.floor(h.y), boxA.getY() - 256, boxA.getY() + 256);
     }
 
     private void startPillar(BlockPos base) {
@@ -928,7 +936,8 @@ public final class SpEditorScreen extends Screen {
     // ── 畫面 ────────────────────────────────────────────────────
 
     @Override
-    public void render(GuiGraphics g, int mx, int my, float partial) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mx = g.mouseX(), my = g.mouseY();
         long now = System.nanoTime();
         float dt = lastFrame == 0 ? 0.016f : Math.min(0.1f, (now - lastFrame) / 1e9f);
         lastFrame = now;
@@ -963,7 +972,7 @@ public final class SpEditorScreen extends Screen {
             float w = font.width(nm) + 14;
             SpUi.card(g, mx + 8, my + 4, w, 14, 7, SpUi.ACC, SpUi.ACC);
             SpUi.text(g, font, nm, mx + 15, my + 7, SpUi.WHITE);
-        } else if (tip != null && helpT < 0.5f) g.renderComponentTooltip(font, tip, mx, my);
+        } else if (tip != null && helpT < 0.5f) g.setTooltipForNextFrame(font, tip, Optional.empty(), mx, my);
         lastHits = new ArrayList<>(hits);
         lastDrops = new ArrayList<>(drops);
         lastRowGeo = new ArrayList<>(rowGeo);
@@ -979,7 +988,7 @@ public final class SpEditorScreen extends Screen {
 
     // 上排
 
-    private void drawTopBar(GuiGraphics g, int mx, int my) {
+    private void drawTopBar(GuiGraphicsExtractor g, int mx, int my) {
         float y = 6, h = 20;
         String[] toolLabels = trAll(TOOL_NAME_KEYS);
         String ov = tr("top.overview"), lb = tr("top.library"), ab = tr("top.air"), doneLab = tr("top.done");
@@ -1076,7 +1085,7 @@ public final class SpEditorScreen extends Screen {
     }
 
     /** 一組膠囊（像對話編輯器的 繁 / 簡 / 英）；回傳右邊的 x */
-    private float segmented(GuiGraphics g, int mx, int my, float x, float y, String[] labels, int active, int accent,
+    private float segmented(GuiGraphicsExtractor g, int mx, int my, float x, float y, String[] labels, int active, int accent,
                             java.util.function.IntConsumer on, String[] keys) {
         float h = 20, w = segmentedWidth(labels);
         SpUi.card(g, x, y, w, h, h / 2f, SpUi.S1, SpUi.LINE);
@@ -1097,7 +1106,7 @@ public final class SpEditorScreen extends Screen {
 
     // 左邊：工具設定
 
-    private void drawToolPanel(GuiGraphics g, int mx, int my) {
+    private void drawToolPanel(GuiGraphicsExtractor g, int mx, int my) {
         float x = 6, y = topY, w = 132;
         float maxH = height - y - 18 - 44;
         float h = Math.min(panelH, maxH);
@@ -1265,24 +1274,24 @@ public final class SpEditorScreen extends Screen {
         panelHTarget = Math.min(maxH, cy - y + 10);
     }
 
-    private float label(GuiGraphics g, String s, float x, float y) {
+    private float label(GuiGraphicsExtractor g, String s, float x, float y) {
         SpUi.text(g, font, s, x + 2, y, SpUi.FG2);
         return y + 12;
     }
 
-    private float para(GuiGraphics g, String s, float x, float y, float w, int col) {
+    private float para(GuiGraphicsExtractor g, String s, float x, float y, float w, int col) {
         for (FormattedCharSequence line : font.split(Component.literal(s), (int) w - 4)) {
-            g.pose().pushPose();
-            g.pose().translate(x + 2 - (int) (x + 2), y - (int) y, 0);
-            g.drawString(font, line, (int) (x + 2), (int) y, col, false);
-            g.pose().popPose();
+            g.pose().pushMatrix();
+            g.pose().translate(x + 2 - (int) (x + 2), y - (int) y);
+            g.text(font, line, (int) (x + 2), (int) y, col, false);
+            g.pose().popMatrix();
             y += 10;
         }
         return y;
     }
 
     /** 一排一排的選項；回傳下面的 y */
-    private float chips(GuiGraphics g, int mx, int my, float x, float y, float w, String[] labels, int active, int cols, int accent,
+    private float chips(GuiGraphicsExtractor g, int mx, int my, float x, float y, float w, String[] labels, int active, int cols, int accent,
                         java.util.function.IntConsumer on) {
         float gap = 3, ch = 16, cw = (w - gap * (cols - 1)) / cols;
         for (int i = 0; i < labels.length; i++) {
@@ -1297,7 +1306,7 @@ public final class SpEditorScreen extends Screen {
         return y + rows * (ch + gap) - gap;
     }
 
-    private float button(GuiGraphics g, int mx, int my, float x, float y, float w, String label, boolean enabled, Runnable act) {
+    private float button(GuiGraphicsExtractor g, int mx, int my, float x, float y, float w, String label, boolean enabled, Runnable act) {
         float h = 16;
         boolean hv = enabled && in(mx, my, x, y, w, h);
         SpUi.card(g, x, y, w, h, h / 2f, hv ? SpUi.S3 : SpUi.S2, SpUi.LINE);
@@ -1308,7 +1317,7 @@ public final class SpEditorScreen extends Screen {
     }
 
     /** 標題 + 數字 + 拉桿（兩邊 − +）；id 1 = 寬度、2 = 密度、3 = 高度 */
-    private float slider(GuiGraphics g, int mx, int my, float x, float y, float w, int id, String name, int value, int min, int max, String unit) {
+    private float slider(GuiGraphicsExtractor g, int mx, int my, float x, float y, float w, int id, String name, int value, int min, int max, String unit) {
         SpUi.text(g, font, name, x + 2, y, SpUi.FG2);
         String v = value + unit;
         SpUi.text(g, font, v, x + w - 2 - font.width(v), y, SpUi.FG);
@@ -1341,21 +1350,21 @@ public final class SpEditorScreen extends Screen {
         int id = sliderDrag;
         if (id <= 0) return;
         float tx = sliderGeo[id][0], tw = sliderGeo[id][1];
-        float t = tw <= 0 ? 0 : (float) Mth.clamp((mx - tx) / tw, 0, 1);
+        float t = tw <= 0 ? 0 : (float) Math.clamp((mx - tx) / tw, 0.0, 1.0);
         int min = 1, max = id == 2 ? 100 : MAX_WIDTH;
         setSlider(id, Math.round(min + t * (max - min)));
     }
 
     /** id 1 = 寬度、2 = 密度、3 = 高度（一起調時改高度 = 改寬度） */
     private static void setSlider(int id, int v) {
-        if (id == 1 || id == 3 && linkH) size = Mth.clamp(v, 1, MAX_WIDTH);
-        else if (id == 3) sizeY = Mth.clamp(v, 1, MAX_WIDTH);
-        else density = Mth.clamp(v, 1, 100);
+        if (id == 1 || id == 3 && linkH) size = Math.clamp(v, 1, MAX_WIDTH);
+        else if (id == 3) sizeY = Math.clamp(v, 1, MAX_WIDTH);
+        else density = Math.clamp(v, 1, 100);
     }
 
     // 下面：方塊列
 
-    private void drawBlockBar(GuiGraphics g, int mx, int my) {
+    private void drawBlockBar(GuiGraphicsExtractor g, int mx, int my) {
         float slot = 20, gap = 2, cur = 26;
         String cat = tr("bar.catalog");
         float catW = font.width(cat) + 18;
@@ -1477,10 +1486,10 @@ public final class SpEditorScreen extends Screen {
     }
 
     /** 方塊的圖示：有物品畫物品，沒有（水、火…）畫地圖顏色的小方塊 */
-    private void icon(GuiGraphics g, BlockState s, float x, float y) {
+    private void icon(GuiGraphicsExtractor g, BlockState s, float x, float y) {
         ItemStack st = s.getBlock().asItem() == Items.AIR ? ItemStack.EMPTY : new ItemStack(s.getBlock());
         if (!st.isEmpty()) {
-            g.renderItem(st, (int) x, (int) y);
+            g.item(st, (int) x, (int) y);
             return;
         }
         int col = 0xFF888888;
@@ -1506,9 +1515,8 @@ public final class SpEditorScreen extends Screen {
         return Math.min(300, width - 160);
     }
 
-    private void drawDrawer(GuiGraphics g, int mx, int my) {
-        g.pose().pushPose();
-        g.pose().translate(0f, 0f, 220f);
+    private void drawDrawer(GuiGraphicsExtractor g, int mx, int my) {
+        g.nextStratum();
         SpBlockCatalog.ensure();
         float dw = drawerWidth();
         float e = SpUi.ease(drawerT);
@@ -1547,10 +1555,9 @@ public final class SpEditorScreen extends Screen {
         List<SpBlockCatalog.ModCat> mods = SpBlockCatalog.mods;
         if (mods.isEmpty()) {
             SpUi.text(g, font, tr("drawer.no_blocks"), x + 10, top, SpUi.DIM);
-            g.pose().popPose();
             return;
         }
-        modSel = Mth.clamp(modSel, 0, mods.size() - 1);
+        modSel = Math.clamp(modSel, 0, mods.size() - 1);
 
         // 左欄：模組
         float lw = 86, lx = x + 6;
@@ -1560,7 +1567,7 @@ public final class SpEditorScreen extends Screen {
         modH = bottom - top;
         float rowH = 16;
         float maxModScroll = Math.max(0, mods.size() * (rowH + 2) - modH);
-        modScroll = Mth.clamp(modScroll, 0, maxModScroll);
+        modScroll = Math.clamp(modScroll, 0f, maxModScroll);
         g.enableScissor((int) lx, (int) top, (int) (lx + lw), (int) bottom);
         for (int i = 0; i < mods.size(); i++) {
             float ry = top + i * (rowH + 2) - modScroll;
@@ -1598,7 +1605,7 @@ public final class SpEditorScreen extends Screen {
             cy += 14;
         } else {
             SpBlockCatalog.ModCat m = mods.get(modSel);
-            groupSel = Mth.clamp(groupSel, 0, m.groups.size());
+            groupSel = Math.clamp(groupSel, 0, m.groups.size());
             int nTabs = m.groups.size() + 1;
             String[] tLabs = new String[nTabs];
             float[] tX = new float[nTabs], tY = new float[nTabs], tW = new float[nTabs];
@@ -1621,7 +1628,7 @@ public final class SpEditorScreen extends Screen {
             float maxTabH = Math.max(31f, Math.min(54f, (bottom - top) * 0.36f));
             float viewTabH = Math.min(tabTotal, maxTabH);
             float maxTabScroll = Math.max(0f, tabTotal - viewTabH);
-            tabScroll = Mth.clamp(tabScroll, 0f, maxTabScroll);
+            tabScroll = Math.clamp(tabScroll, 0f, maxTabScroll);
             tabX = cx;
             tabY = top;
             tabW = cw;
@@ -1658,7 +1665,7 @@ public final class SpEditorScreen extends Screen {
         gridH = Math.max(0f, bottom - cy);
         gridVisible = gridH > 4f;
         float maxScroll = Math.max(0, rows * (cell + gap) - gridH);
-        gridScroll = Mth.clamp(gridScroll, 0, maxScroll);
+        gridScroll = Math.clamp(gridScroll, 0f, maxScroll);
         if (gridVisible) {
             g.enableScissor((int) cx, (int) cy, (int) (cx + cw), (int) bottom);
             int firstRow = Math.max(0, (int) (gridScroll / (cell + gap)));
@@ -1673,7 +1680,7 @@ public final class SpEditorScreen extends Screen {
                     boolean sel = en.block() == current.getBlock();
                     if (sel) SpUi.card(g, px, py, cell, cell, 5, SpUi.S2, SpUi.ACC);
                     else SpUi.round(g, px, py, cell, cell, 5, hv ? SpUi.S3 : SpUi.S1);
-                    if (!en.icon().isEmpty()) g.renderItem(en.icon(), (int) px + 2, (int) py + 2);
+                    if (!en.icon().isEmpty()) g.item(en.icon(), (int) px + 2, (int) py + 2);
                     else icon(g, en.block().defaultBlockState(), px + 2, py + 2);
                     if (hv) tip = List.of(Component.literal(en.name()), Component.literal(en.id()).withStyle(st -> st.withColor(0x7f7f88)));
                     float vy = Math.max(py, cy), vh = Math.min(py + cell, bottom) - vy;
@@ -1688,14 +1695,13 @@ public final class SpEditorScreen extends Screen {
                 SpUi.round(g, x + dw - 4, ty, 2, th, 1, SpUi.LINE2);
             }
         }
-        g.pose().popPose();
     }
 
     // 右邊：存檔欄
 
     private float nameBX, nameBY, nameBW, nameBH;
 
-    private void drawLibrary(GuiGraphics g, int mx, int my) {
+    private void drawLibrary(GuiGraphicsExtractor g, int mx, int my) {
         float w = 140, x = width - 6 - w, y = topY;
         listW = 0;
         if (!libOpen) return;
@@ -1789,7 +1795,7 @@ public final class SpEditorScreen extends Screen {
         if (listH < 18) return;
         List<SpLibrary.Entry> list = SpLibrary.entries();
         float rh = 18, total = list.size() * rh;
-        libScroll = Mth.clamp(libScroll, 0, Math.max(0, total - listH));
+        libScroll = Math.clamp(libScroll, 0f, Math.max(0f, total - listH));
         if (list.isEmpty()) {
             para(g, tr(SpLibrary.cwd.isEmpty() ? "lib.empty_root" : "lib.empty_dir"), ix, cy + 2, iw, SpUi.DIM);
             return;
@@ -1947,13 +1953,13 @@ public final class SpEditorScreen extends Screen {
         int parts = Math.max(1, (data.length + part - 1) / part);
         for (int i = 0; i < parts; i++) {
             int from = i * part, to = Math.min(data.length, from + part);
-            PacketDistributor.sendToServer(new SpClipUpload(id, i, parts, Arrays.copyOfRange(data, from, to)));
+            ClientPacketDistributor.sendToServer(new SpClipUpload(id, i, parts, Arrays.copyOfRange(data, from, to)));
         }
     }
 
     // 最下面：狀態列（照對話編輯器的藍色那一條）
 
-    private void drawStatusBar(GuiGraphics g, int mx, int my) {
+    private void drawStatusBar(GuiGraphicsExtractor g, int mx, int my) {
         float y = height - 12;
         g.fill(0, (int) y, width, height, SpUi.ACC2);
         hit(0, y, width, 12, null);
@@ -1999,7 +2005,7 @@ public final class SpEditorScreen extends Screen {
         }
     }
 
-    private void drawToast(GuiGraphics g) {
+    private void drawToast(GuiGraphicsExtractor g) {
         long age = System.currentTimeMillis() - SpEditorClient.msgAt;
         if (SpEditorClient.msg.isEmpty() || age > 3500) return;
         float a = age > 3000 ? 1f - (age - 3000) / 500f : Math.min(1f, age / 120f);
@@ -2009,7 +2015,7 @@ public final class SpEditorScreen extends Screen {
         if (a > 0.05f) SpUi.text(g, font, s, x + 10, y + 5, SpUi.alpha(SpUi.FG, a));
     }
 
-    private void drawHelp(GuiGraphics g, int mx, int my) {
+    private void drawHelp(GuiGraphicsExtractor g, int mx, int my) {
         float a = SpUi.ease(helpT);
         g.fill(0, 0, width, height, SpUi.alpha(0x88000000, a));
         String[] keys = {
@@ -2038,12 +2044,16 @@ public final class SpEditorScreen extends Screen {
     private static final float[] COL_YEL = {0xdc / 255f, 0xdc / 255f, 0xaa / 255f};
     private static final float[] COL_WHITE = {1f, 1f, 1f};
 
-    void renderWorld(RenderLevelStageEvent e) {
+    private static final BlockDisplayContext BLOCK_DISPLAY_CTX = BlockDisplayContext.create();
+    private final BlockModelRenderState ghostBlockState = new BlockModelRenderState();
+
+    void renderWorld(SubmitCustomGeometryEvent e) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
         PoseStack ps = e.getPoseStack();
-        Vec3 cam = e.getCamera().getPosition();
-        MultiBufferSource.BufferSource buf = mc.renderBuffers().bufferSource();
+        Vec3 cam = e.getLevelRenderState().cameraRenderState.pos;
+        SubmitNodeCollector collector = e.getSubmitNodeCollector();
+        float lw = Math.max(1.0f, mc.gameRenderer.gameRenderState().windowRenderState.appropriateLineWidth);
 
         // 方向性方塊（階梯、半磚、原木等）即時 3D 朝向預覽
         BlockState effBlock = effectiveCurrent();
@@ -2053,9 +2063,10 @@ public final class SpEditorScreen extends Screen {
             ps.translate(target.getX() - cam.x + 0.5, target.getY() - cam.y + 0.5, target.getZ() - cam.z + 0.5);
             ps.scale(0.94f, 0.94f, 0.94f);
             ps.translate(-0.5, -0.5, -0.5);
-            mc.getBlockRenderer().renderSingleBlock(effBlock, ps, buf, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+            mc.getBlockModelResolver().update(ghostBlockState, effBlock, BLOCK_DISPLAY_CTX);
+            ghostBlockState.submit(ps, collector, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, 0);
             ps.popPose();
-            buf.endBatch();
+            ghostBlockState.clear();
         }
 
         // 貼上：半透明感的縮小方塊（太大只畫外框）
@@ -2067,104 +2078,120 @@ public final class SpEditorScreen extends Screen {
                     ps.translate(target.getX() + gx[i] - cam.x + 0.5, target.getY() + gy[i] - cam.y + 0.5, target.getZ() + gz[i] - cam.z + 0.5);
                     ps.scale(0.92f, 0.92f, 0.92f);
                     ps.translate(-0.5, -0.5, -0.5);
-                    mc.getBlockRenderer().renderSingleBlock(gs[i], ps, buf, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+                    mc.getBlockModelResolver().update(ghostBlockState, gs[i], BLOCK_DISPLAY_CTX);
+                    ghostBlockState.submit(ps, collector, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, 0);
                     ps.popPose();
                 }
-                buf.endBatch();
+                ghostBlockState.clear();
             }
         }
 
-        VertexConsumer vc = buf.getBuffer(RenderType.lines());
+        // 先拍下目前狀態快照，避免延遲執行的 CustomGeometryRenderer 讀到變動狀態
+        final int curTool = tool, curShape = shape, curSize = size, curBrushH = brushH(), curFillMode = fillMode;
+        final boolean curErase = erase, curPillarRound = pillarRound;
+        final BlockPos hoverPos = hover != null ? hover.getBlockPos() : null;
+        final BlockPos targetPos = target;
+        final BlockPos pBase = pillarBase;
+        final int pTop = pillarTop;
+        final BlockPos sA = selA, sB = selB, sEnd = selEnd();
+        final BlockPos bA = boxA, bB = boxB;
+        final int bTop = boxTop;
+        final BlockPos fA = shA, fB = shB, fLive = shLive;
+        final int fForm = shForm, fDir = shDir, fR = shR, fTop = shTop, fLiveR = shLiveR, fLiveAxis = shLiveAxis;
+        final int cX = SpEditorClient.clipX, cY = SpEditorClient.clipY, cZ = SpEditorClient.clipZ, cRot = rot, cMir = mirror;
+
         ps.pushPose();
         ps.translate(-cam.x, -cam.y, -cam.z);
-        float[] col = erase ? COL_RED : COL_ACC;
-        if (hover != null && tool != T_PASTE) box(ps, vc, hover.getBlockPos(), hover.getBlockPos(), COL_WHITE, 0.55f);
-        switch (tool) {
-            case T_BRUSH -> { if (target != null) brushOutline(ps, vc, target, shape, size, brushH(), col); }
-            case T_FILL -> {
-                if (fillMode == 0 && boxA != null) boxSteps(ps, vc, col);
-                else if (hover != null) box(ps, vc, hover.getBlockPos(), hover.getBlockPos(), col, 0.9f);
-            }
-            case T_PILLAR -> {
-                int shp = pillarRound ? SpShape.CYLINDER : SpShape.CUBE;
-                if (pillarBase != null) {
-                    brushOutline(ps, vc, pillarBase, shp, size, 1, col);
-                    brushOutline(ps, vc, new BlockPos(pillarBase.getX(), pillarTop + 1, pillarBase.getZ()), shp, size, 1, col);
-                } else if (target != null) brushOutline(ps, vc, target, shp, size, 1, col);
-            }
-            case T_SHAPE -> shapePreview(ps, vc, col);
-            case T_SELECT -> {
-                if (boxA != null) boxSteps(ps, vc, COL_YEL);
-                else if (selA != null) box(ps, vc, selA, selEnd(), COL_YEL, 0.95f);
-            }
-            case T_PASTE -> {
-                if (target != null && SpEditorClient.clipX > 0) {
-                    SpTransform t = new SpTransform(SpEditorClient.clipX, SpEditorClient.clipY, SpEditorClient.clipZ, rot, mirror);
-                    BlockPos a = target.offset(t.offX(0), 0, t.offZ(0));
-                    BlockPos b = a.offset(t.nx - 1, t.sy - 1, t.nz - 1);
-                    box(ps, vc, a, b, COL_ACC, 0.95f);
+        float[] col = curErase ? COL_RED : COL_ACC;
+        collector.submitCustomGeometry(ps, RenderTypes.linesTranslucent(), (pose, vc) -> {
+            if (hoverPos != null && curTool != T_PASTE) box(pose, vc, hoverPos, hoverPos, COL_WHITE, 0.55f, lw);
+            switch (curTool) {
+                case T_BRUSH -> { if (targetPos != null) brushOutline(pose, vc, targetPos, curShape, curSize, curBrushH, col, lw); }
+                case T_FILL -> {
+                    if (curFillMode == 0 && bA != null) boxSteps(pose, vc, bA, bB, bTop, hoverPos, col, lw);
+                    else if (hoverPos != null) box(pose, vc, hoverPos, hoverPos, col, 0.9f, lw);
                 }
+                case T_PILLAR -> {
+                    int shp = curPillarRound ? SpShape.CYLINDER : SpShape.CUBE;
+                    if (pBase != null) {
+                        brushOutline(pose, vc, pBase, shp, curSize, 1, col, lw);
+                        brushOutline(pose, vc, new BlockPos(pBase.getX(), pTop + 1, pBase.getZ()), shp, curSize, 1, col, lw);
+                    } else if (targetPos != null) brushOutline(pose, vc, targetPos, shp, curSize, 1, col, lw);
+                }
+                case T_SHAPE -> shapePreview(pose, vc, targetPos, fA, fB, fLive, fForm, fDir, fR, fTop, fLiveR, fLiveAxis, col, lw);
+                case T_SELECT -> {
+                    if (bA != null) boxSteps(pose, vc, bA, bB, bTop, hoverPos, COL_YEL, lw);
+                    else if (sA != null) box(pose, vc, sA, sEnd, COL_YEL, 0.95f, lw);
+                }
+                case T_PASTE -> {
+                    if (targetPos != null && cX > 0) {
+                        SpTransform t = new SpTransform(cX, cY, cZ, cRot, cMir);
+                        BlockPos a = targetPos.offset(t.offX(0), 0, t.offZ(0));
+                        BlockPos b = a.offset(t.nx - 1, t.sy - 1, t.nz - 1);
+                        box(pose, vc, a, b, COL_ACC, 0.95f, lw);
+                    }
+                }
+                default -> { }
             }
-            default -> { }
-        }
-        if (tool != T_SELECT && selA != null && selB != null) box(ps, vc, selA, selB, COL_YEL, 0.35f);
+            if (curTool != T_SELECT && sA != null && sB != null) box(pose, vc, sA, sB, COL_YEL, 0.35f, lw);
+        });
         ps.popPose();
-        buf.endBatch(RenderType.lines());
     }
 
     /** 三步驟框盒子的線：第 2 步 = 底面跟著滑鼠，第 3 步 = 整個盒子 + 淡淡的底面 */
-    private void boxSteps(PoseStack ps, VertexConsumer vc, float[] col) {
-        if (boxB != null) {
-            box(ps, vc, boxA, new BlockPos(boxB.getX(), boxTop, boxB.getZ()), col, 0.95f);
-            box(ps, vc, boxA, boxB, col, 0.35f);
+    private static void boxSteps(PoseStack.Pose pose, VertexConsumer vc, BlockPos bA, BlockPos bB, int bTop, BlockPos hoverPos, float[] col, float lw) {
+        if (bB != null) {
+            box(pose, vc, bA, new BlockPos(bB.getX(), bTop, bB.getZ()), col, 0.95f, lw);
+            box(pose, vc, bA, bB, col, 0.35f, lw);
         } else {
-            BlockPos h = hover != null ? hover.getBlockPos() : boxA;
-            box(ps, vc, boxA, new BlockPos(h.getX(), boxA.getY(), h.getZ()), col, 0.9f);
+            BlockPos h = hoverPos != null ? hoverPos : bA;
+            box(pose, vc, bA, new BlockPos(h.getX(), bA.getY(), h.getZ()), col, 0.9f, lw);
         }
     }
 
     /** 形狀放置的線：第 1 步 = 滑鼠那格，第 2 步 = 跟著滑鼠的外框 / 圓，第 3 步 = 整個形狀 + 淡淡的底 */
-    private void shapePreview(PoseStack ps, VertexConsumer vc, float[] col) {
-        if (shA == null) {
-            if (target != null) box(ps, vc, target, target, col, 0.9f);
+    private static void shapePreview(PoseStack.Pose pose, VertexConsumer vc, BlockPos targetPos, BlockPos fA, BlockPos fB, BlockPos fLive,
+                                     int fForm, int fDir, int fR, int fTop, int fLiveR, int fLiveAxis, float[] col, float lw) {
+        if (fA == null) {
+            if (targetPos != null) box(pose, vc, targetPos, targetPos, col, 0.9f, lw);
             return;
         }
-        double cx = shA.getX() + 0.5, cy = shA.getY() + 0.5, cz = shA.getZ() + 0.5;
-        if (shB == null) {
-            if (shForm <= S_BOX) {
-                box(ps, vc, shA, shLive != null ? shLive : shA, col, 0.9f);
+        double cx = fA.getX() + 0.5, cy = fA.getY() + 0.5, cz = fA.getZ() + 0.5;
+        if (fB == null) {
+            if (fForm <= S_BOX) {
+                box(pose, vc, fA, fLive != null ? fLive : fA, col, 0.9f, lw);
                 return;
             }
-            box(ps, vc, shA, shA, col, 0.5f);
-            double r = shLiveR + 0.5;
-            if (shForm == S_BALL) {
-                ellipse(ps, vc, cx, cy, cz, r, r, 1, col);
-                ellipse(ps, vc, cx, cy, cz, r, r, 0, col);
-                ellipse(ps, vc, cx, cy, cz, r, r, 2, col);
-            } else if (shDir == 0) {
-                ellipse(ps, vc, cx, shA.getY(), cz, r, r, 1, col);
-                ellipse(ps, vc, cx, shA.getY() + 1, cz, r, r, 1, col);
-            } else if (shLiveAxis == 2) {
-                ellipse(ps, vc, cx, cy, shA.getZ(), r, r, 2, col);
-                ellipse(ps, vc, cx, cy, shA.getZ() + 1, r, r, 2, col);
+            box(pose, vc, fA, fA, col, 0.5f, lw);
+            double r = fLiveR + 0.5;
+            if (fForm == S_BALL) {
+                ellipse(pose, vc, cx, cy, cz, r, r, 1, col, lw);
+                ellipse(pose, vc, cx, cy, cz, r, r, 0, col, lw);
+                ellipse(pose, vc, cx, cy, cz, r, r, 2, col, lw);
+            } else if (fDir == 0) {
+                ellipse(pose, vc, cx, fA.getY(), cz, r, r, 1, col, lw);
+                ellipse(pose, vc, cx, fA.getY() + 1, cz, r, r, 1, col, lw);
+            } else if (fLiveAxis == 2) {
+                ellipse(pose, vc, cx, cy, fA.getZ(), r, r, 2, col, lw);
+                ellipse(pose, vc, cx, cy, fA.getZ() + 1, r, r, 2, col, lw);
             } else {
-                ellipse(ps, vc, shA.getX(), cy, cz, r, r, 0, col);
-                ellipse(ps, vc, shA.getX() + 1, cy, cz, r, r, 0, col);
+                ellipse(pose, vc, fA.getX(), cy, cz, r, r, 0, col, lw);
+                ellipse(pose, vc, fA.getX() + 1, cy, cz, r, r, 0, col, lw);
             }
             return;
         }
-        if (shForm != S_CIRC) {
-            box(ps, vc, shA, new BlockPos(shB.getX(), shTop, shB.getZ()), col, 0.95f);
-            box(ps, vc, shA, shB, col, 0.35f);
+        if (fForm != S_CIRC) {
+            box(pose, vc, fA, new BlockPos(fB.getX(), fTop, fB.getZ()), col, 0.95f, lw);
+            box(pose, vc, fA, fB, col, 0.35f, lw);
             return;
         }
-        double r = shR + 0.5, y0 = Math.min(shA.getY(), shTop), y1 = Math.max(shA.getY(), shTop) + 1;
-        ellipse(ps, vc, cx, y0, cz, r, r, 1, col);
-        ellipse(ps, vc, cx, y1, cz, r, r, 1, col);
-        line(ps, vc, cx + r, y0, cz, cx + r, y1, cz, col, 0.9f);
-        line(ps, vc, cx - r, y0, cz, cx - r, y1, cz, col, 0.9f);
-        line(ps, vc, cx, y0, cz + r, cx, y1, cz + r, col, 0.9f);
-        line(ps, vc, cx, y0, cz - r, cx, y1, cz - r, col, 0.9f);
+        double r = fR + 0.5, y0 = Math.min(fA.getY(), fTop), y1 = Math.max(fA.getY(), fTop) + 1;
+        ellipse(pose, vc, cx, y0, cz, r, r, 1, col, lw);
+        ellipse(pose, vc, cx, y1, cz, r, r, 1, col, lw);
+        line(pose, vc, cx + r, y0, cz, cx + r, y1, cz, col, 0.9f, lw);
+        line(pose, vc, cx - r, y0, cz, cx - r, y1, cz, col, 0.9f, lw);
+        line(pose, vc, cx, y0, cz + r, cx, y1, cz + r, col, 0.9f, lw);
+        line(pose, vc, cx, y0, cz - r, cx, y1, cz - r, col, 0.9f, lw);
     }
 
     private static void ensureGhost() {
@@ -2218,38 +2245,54 @@ public final class SpEditorScreen extends Screen {
         return s.isAir() || !s.canOcclude();
     }
 
-    private static void box(PoseStack ps, VertexConsumer vc, BlockPos a, BlockPos b, float[] c, float alpha) {
+    private static void box(PoseStack.Pose pose, VertexConsumer vc, BlockPos a, BlockPos b, float[] c, float alpha, float lw) {
         AABB bb = new AABB(Math.min(a.getX(), b.getX()), Math.min(a.getY(), b.getY()), Math.min(a.getZ(), b.getZ()),
                 Math.max(a.getX(), b.getX()) + 1, Math.max(a.getY(), b.getY()) + 1, Math.max(a.getZ(), b.getZ()) + 1).inflate(0.004);
-        LevelRenderer.renderLineBox(ps, vc, bb, c[0], c[1], c[2], alpha);
+        lineBox(pose, vc, bb, c, alpha, lw);
+    }
+
+    private static void lineBox(PoseStack.Pose pose, VertexConsumer vc, AABB b, float[] c, float a, float lw) {
+        double x0 = b.minX, y0 = b.minY, z0 = b.minZ, x1 = b.maxX, y1 = b.maxY, z1 = b.maxZ;
+        line(pose, vc, x0, y0, z0, x1, y0, z0, c, a, lw);
+        line(pose, vc, x1, y0, z0, x1, y0, z1, c, a, lw);
+        line(pose, vc, x1, y0, z1, x0, y0, z1, c, a, lw);
+        line(pose, vc, x0, y0, z1, x0, y0, z0, c, a, lw);
+        line(pose, vc, x0, y1, z0, x1, y1, z0, c, a, lw);
+        line(pose, vc, x1, y1, z0, x1, y1, z1, c, a, lw);
+        line(pose, vc, x1, y1, z1, x0, y1, z1, c, a, lw);
+        line(pose, vc, x0, y1, z1, x0, y1, z0, c, a, lw);
+        line(pose, vc, x0, y0, z0, x0, y1, z0, c, a, lw);
+        line(pose, vc, x1, y0, z0, x1, y1, z0, c, a, lw);
+        line(pose, vc, x1, y0, z1, x1, y1, z1, c, a, lw);
+        line(pose, vc, x0, y0, z1, x0, y1, z1, c, a, lw);
     }
 
     /** 筆刷外框：寬 w（X、Z）× 高 h（Y），以 t 為中心 */
-    private static void brushOutline(PoseStack ps, VertexConsumer vc, BlockPos t, int shp, int w, int h, float[] c) {
+    private static void brushOutline(PoseStack.Pose pose, VertexConsumer vc, BlockPos t, int shp, int w, int h, float[] c, float lw) {
         int lo = SpShape.lo(w), loY = SpShape.lo(h);
         double x0 = t.getX() + lo, y0 = t.getY() + loY, z0 = t.getZ() + lo;
         if (shp == SpShape.CUBE || w <= 2) {
-            LevelRenderer.renderLineBox(ps, vc, new AABB(x0, y0, z0, x0 + w, y0 + h, z0 + w).inflate(0.004), c[0], c[1], c[2], 0.9f);
+            lineBox(pose, vc, new AABB(x0, y0, z0, x0 + w, y0 + h, z0 + w).inflate(0.004), c, 0.9f, lw);
             return;
         }
         double r = w / 2.0, ry = h / 2.0, cx = x0 + r, cy = y0 + ry, cz = z0 + r;
         if (shp == SpShape.SPHERE && h > 2) {
-            ellipse(ps, vc, cx, cy, cz, r, r, 1, c);
-            ellipse(ps, vc, cx, cy, cz, r, ry, 0, c);
-            ellipse(ps, vc, cx, cy, cz, r, ry, 2, c);
+            ellipse(pose, vc, cx, cy, cz, r, r, 1, c, lw);
+            ellipse(pose, vc, cx, cy, cz, r, ry, 0, c, lw);
+            ellipse(pose, vc, cx, cy, cz, r, ry, 2, c, lw);
         } else {
-            ellipse(ps, vc, cx, y0, cz, r, r, 1, c);
-            ellipse(ps, vc, cx, y0 + h, cz, r, r, 1, c);
-            line(ps, vc, cx + r, y0, cz, cx + r, y0 + h, cz, c, 0.9f);
-            line(ps, vc, cx - r, y0, cz, cx - r, y0 + h, cz, c, 0.9f);
-            line(ps, vc, cx, y0, cz + r, cx, y0 + h, cz + r, c, 0.9f);
-            line(ps, vc, cx, y0, cz - r, cx, y0 + h, cz - r, c, 0.9f);
+            ellipse(pose, vc, cx, y0, cz, r, r, 1, c, lw);
+            ellipse(pose, vc, cx, y0 + h, cz, r, r, 1, c, lw);
+            line(pose, vc, cx + r, y0, cz, cx + r, y0 + h, cz, c, 0.9f, lw);
+            line(pose, vc, cx - r, y0, cz, cx - r, y0 + h, cz, c, 0.9f, lw);
+            line(pose, vc, cx, y0, cz + r, cx, y0 + h, cz + r, c, 0.9f, lw);
+            line(pose, vc, cx, y0, cz - r, cx, y0 + h, cz - r, c, 0.9f, lw);
         }
     }
 
     /** 平面：0 = 直的（Z、Y）、1 = 水平（X、Z）、2 = 直的（X、Y）；ru = 水平半徑、rv = 第二軸半徑（直的那兩種 = 上下） */
-    private static void ellipse(PoseStack ps, VertexConsumer vc, double cx, double cy, double cz, double ru, double rv, int plane, float[] c) {
-        int n = Mth.clamp((int) (Math.max(ru, rv) * 8), 24, 96);
+    private static void ellipse(PoseStack.Pose pose, VertexConsumer vc, double cx, double cy, double cz, double ru, double rv, int plane, float[] c, float lw) {
+        int n = Math.clamp((int) (Math.max(ru, rv) * 8), 24, 96);
         double px = 0, py = 0, pz = 0;
         for (int i = 0; i <= n; i++) {
             double a = i * Math.PI * 2 / n, u = Math.cos(a) * ru, v = Math.sin(a) * rv;
@@ -2259,29 +2302,30 @@ public final class SpEditorScreen extends Screen {
                 case 1 -> { x += u; z += v; }
                 default -> { x += u; y += v; }
             }
-            if (i > 0) line(ps, vc, px, py, pz, x, y, z, c, 0.9f);
+            if (i > 0) line(pose, vc, px, py, pz, x, y, z, c, 0.9f, lw);
             px = x;
             py = y;
             pz = z;
         }
     }
 
-    private static void line(PoseStack ps, VertexConsumer vc, double x1, double y1, double z1, double x2, double y2, double z2, float[] c, float alpha) {
+    private static void line(PoseStack.Pose pose, VertexConsumer vc, double x1, double y1, double z1, double x2, double y2, double z2, float[] c, float alpha, float lw) {
         float nx = (float) (x2 - x1), ny = (float) (y2 - y1), nz = (float) (z2 - z1);
         float len = Mth.sqrt(nx * nx + ny * ny + nz * nz);
         if (len < 1e-6f) return;
         nx /= len;
         ny /= len;
         nz /= len;
-        PoseStack.Pose pose = ps.last();
-        vc.addVertex(pose, (float) x1, (float) y1, (float) z1).setColor(c[0], c[1], c[2], alpha).setNormal(pose, nx, ny, nz);
-        vc.addVertex(pose, (float) x2, (float) y2, (float) z2).setColor(c[0], c[1], c[2], alpha).setNormal(pose, nx, ny, nz);
+        vc.addVertex(pose, (float) x1, (float) y1, (float) z1).setColor(c[0], c[1], c[2], alpha).setNormal(pose, nx, ny, nz).setLineWidth(lw);
+        vc.addVertex(pose, (float) x2, (float) y2, (float) z2).setColor(c[0], c[1], c[2], alpha).setNormal(pose, nx, ny, nz).setLineWidth(lw);
     }
 
     // ── 滑鼠 ────────────────────────────────────────────────────
 
     @Override
-    public boolean mouseClicked(double mx, double my, int button) {
+    public boolean mouseClicked(MouseButtonEvent e, boolean doubleClick) {
+        double mx = e.x(), my = e.y();
+        boolean left = e.isLeftMouse(), right = e.isRightMouse(), middle = e.isMiddleMouse();
         clickX = mx;
         clickY = my;
         if (help) {
@@ -2289,7 +2333,7 @@ public final class SpEditorScreen extends Screen {
             return true;
         }
         // 存檔欄：右鍵點檔案 / 資料夾 = 改名
-        if (button == 1) {
+        if (right) {
             for (Row r : lastRowGeo) {
                 if (r.in(mx, my)) {
                     startName(3, r.e().name(), r.e(), null);
@@ -2297,18 +2341,18 @@ public final class SpEditorScreen extends Screen {
                 }
             }
         }
-        if (nameMode != 0 && button == 0 && !nameBoxHit(mx, my)) commitName();
+        if (nameMode != 0 && left && !nameBoxHit(mx, my)) commitName();
         for (int i = lastHits.size() - 1; i >= 0; i--) {
             Hit h = lastHits.get(i);
             if (!h.in(mx, my)) continue;
-            if (button == 0) {
+            if (left) {
                 searchFocus = false;
                 if (h.act() != null) h.act().run();
             }
             return true;
         }
         searchFocus = false;
-        if (button == 1) {
+        if (right) {
             // 右鍵：拖 = 轉視角，沒拖就放開 = 取消（在 mouseReleased）
             rightDown = true;
             rightMoved = false;
@@ -2316,21 +2360,21 @@ public final class SpEditorScreen extends Screen {
             rightY = my;
             return true;
         }
-        if (button == 2 || (button == 0 && (hasAltDown() || tool == T_PICK))) {
+        if (middle || (left && (hasAltDown() || tool == T_PICK))) {
             pick();
             return true;
         }
         // 框選第 3 步：點哪裡都算確認（滑鼠可能指著天空）
-        if (button == 0 && boxTool() && boxB != null) {
+        if (left && boxTool() && boxB != null) {
             confirmBox();
             return true;
         }
         // 形狀放置第 2、3 步：點哪裡都算（滑鼠可能指著天空）
-        if (button == 0 && tool == T_SHAPE && shA != null) {
+        if (left && tool == T_SHAPE && shA != null) {
             shapeClick();
             return true;
         }
-        if (button != 0 || hover == null) return true;
+        if (!left || hover == null) return true;
         BlockPos hp = hover.getBlockPos();
         switch (tool) {
             case T_BRUSH -> {
@@ -2371,15 +2415,16 @@ public final class SpEditorScreen extends Screen {
     }
 
     @Override
-    public boolean mouseReleased(double mx, double my, int button) {
-        if (button == 0) {
+    public boolean mouseReleased(MouseButtonEvent e) {
+        double mx = e.x(), my = e.y();
+        if (e.isLeftMouse()) {
             leftDown = false;
             lastStrokePos = null;
             pillarBase = null;
             sliderDrag = 0;
             if (libPress != null) libRelease(mx, my);
         }
-        if (button == 1 && rightDown) {
+        if (e.isRightMouse() && rightDown) {
             if (!rightMoved) onRightClick();
             rightDown = false;
         }
@@ -2399,14 +2444,15 @@ public final class SpEditorScreen extends Screen {
     }
 
     @Override
-    public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
-        if (sliderDrag > 0 && button == 0) {
+    public boolean mouseDragged(MouseButtonEvent e, double dx, double dy) {
+        double mx = e.x(), my = e.y();
+        if (sliderDrag > 0 && e.isLeftMouse()) {
             dragSlider(mx);
             return true;
         }
-        if (button == 0 && libPress != null && !libDragging
+        if (e.isLeftMouse() && libPress != null && !libDragging
                 && Math.abs(mx - libPressX) + Math.abs(my - libPressY) > 4) libDragging = true;
-        if (button == 1 && rightDown) {
+        if (e.isRightMouse() && rightDown) {
             if (!rightMoved && Math.abs(mx - rightX) + Math.abs(my - rightY) <= 3) return true;
             rightMoved = true;
             Minecraft mc = Minecraft.getInstance();
@@ -2438,47 +2484,48 @@ public final class SpEditorScreen extends Screen {
         for (Hit h : lastHits) if (h.in(mx, my)) return true;
         int d = sy > 0 ? 1 : -1;
         if (hasAltDown()) {
-            airDist = Mth.clamp(airDist + d, 2, 64);
+            airDist = Math.clamp(airDist + d, 2, 64);
             SpEditorClient.toast(tr("msg.air_dist", airDist));
         } else if (boxTool() && boxB != null && !hasShiftDown()) {
             boxManual = true;
             boxTop += d;
         } else if (tool == T_SHAPE && shB != null && !hasShiftDown()) {
             shManual = true;
-            shTop = Mth.clamp(shTop + d, shA.getY() - 256, shA.getY() + 256);
-        } else if (hasShiftDown()) density = Mth.clamp(density + d * 5, 1, 100);
-        else if (overview && !hasControlDown()) camDist = Mth.clamp(camDist * (d > 0 ? 0.85f : 1f / 0.85f), 4f, 160f);
+            shTop = Math.clamp(shTop + d, shA.getY() - 256, shA.getY() + 256);
+        } else if (hasShiftDown()) density = Math.clamp(density + d * 5, 1, 100);
+        else if (overview && !hasControlDown()) camDist = Math.clamp(camDist * (d > 0 ? 0.85f : 1f / 0.85f), 4f, 160f);
         else if (tool == T_PASTE) rot = (rot + (d > 0 ? 1 : 3)) & 3;
-        else size = Mth.clamp(size + d, 1, MAX_WIDTH);
+        else size = Math.clamp(size + d, 1, MAX_WIDTH);
         return true;
     }
 
     // ── 鍵盤 ────────────────────────────────────────────────────
 
     @Override
-    public boolean keyPressed(int key, int scan, int mods) {
+    public boolean keyPressed(KeyEvent e) {
+        int key = e.key();
         if (nameMode != 0) {
-            if (key == GLFW.GLFW_KEY_ESCAPE) cancelName();
-            else if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) commitName();
-            else if (key == GLFW.GLFW_KEY_BACKSPACE) {
+            if (key == InputConstants.KEY_ESCAPE) cancelName();
+            else if (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER) commitName();
+            else if (key == InputConstants.KEY_BACKSPACE) {
                 if (!nameText.isEmpty()) nameText = nameText.substring(0, nameText.offsetByCodePoints(nameText.length(), -1));
-            } else if (hasControlDown() && key == GLFW.GLFW_KEY_V) {
+            } else if (hasControlDown() && key == InputConstants.KEY_V) {
                 String t = Minecraft.getInstance().keyboardHandler.getClipboard();
                 if (t != null) nameText = (nameText + t.replace("\n", " ")).trim();
-            } else if (hasControlDown() && key == GLFW.GLFW_KEY_A) nameText = "";
+            } else if (hasControlDown() && key == InputConstants.KEY_A) nameText = "";
             return true;
         }
         if (searchFocus) {
-            if (key == GLFW.GLFW_KEY_ESCAPE || key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER || key == GLFW.GLFW_KEY_TAB) {
+            if (key == InputConstants.KEY_ESCAPE || key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER || key == InputConstants.KEY_TAB) {
                 searchFocus = false;
                 return true;
             }
-            if (key == GLFW.GLFW_KEY_BACKSPACE) {
+            if (key == InputConstants.KEY_BACKSPACE) {
                 if (!search.isEmpty()) search = search.substring(0, search.offsetByCodePoints(search.length(), -1));
                 gridScroll = 0;
                 return true;
             }
-            if (hasControlDown() && key == GLFW.GLFW_KEY_V) {
+            if (hasControlDown() && key == InputConstants.KEY_V) {
                 String clipText = Minecraft.getInstance().keyboardHandler.getClipboard();
                 if (clipText != null) search = (search + clipText.replace("\n", " ")).trim();
                 gridScroll = 0;
@@ -2486,7 +2533,7 @@ public final class SpEditorScreen extends Screen {
             }
             return true;
         }
-        if (key == GLFW.GLFW_KEY_ESCAPE) {
+        if (key == InputConstants.KEY_ESCAPE) {
             if (help) help = false;
             else if (drawerOpen) drawerOpen = false;
             else if (boxB != null) boxB = null;
@@ -2497,75 +2544,76 @@ public final class SpEditorScreen extends Screen {
             else onClose();
             return true;
         }
-        if (SpEditorClient.openKey != null && SpEditorClient.openKey.matches(key, scan)) {
+        if (SpEditorClient.openKey != null && SpEditorClient.openKey.matches(e)) {
             onClose();
             return true;
         }
         if (hasControlDown()) {
             switch (key) {
-                case GLFW.GLFW_KEY_Z -> { if (hasShiftDown()) redo(); else undo(); }
-                case GLFW.GLFW_KEY_Y -> redo();
-                case GLFW.GLFW_KEY_C -> copySelection();
-                case GLFW.GLFW_KEY_V -> enterPaste();
-                case GLFW.GLFW_KEY_F -> { drawerOpen = true; searchFocus = true; }
+                case InputConstants.KEY_Z -> { if (hasShiftDown()) redo(); else undo(); }
+                case InputConstants.KEY_Y -> redo();
+                case InputConstants.KEY_C -> copySelection();
+                case InputConstants.KEY_V -> enterPaste();
+                case InputConstants.KEY_F -> { drawerOpen = true; searchFocus = true; }
                 default -> { return false; }
             }
             return true;
         }
         switch (key) {
-            case GLFW.GLFW_KEY_1, GLFW.GLFW_KEY_2, GLFW.GLFW_KEY_3, GLFW.GLFW_KEY_4, GLFW.GLFW_KEY_5, GLFW.GLFW_KEY_6, GLFW.GLFW_KEY_7 -> {
-                setTool(key - GLFW.GLFW_KEY_1);
+            case InputConstants.KEY_1, InputConstants.KEY_2, InputConstants.KEY_3, InputConstants.KEY_4, InputConstants.KEY_5, InputConstants.KEY_6, InputConstants.KEY_7 -> {
+                setTool(key - InputConstants.KEY_1);
                 leftDown = false;
                 pillarBase = null;
             }
-            case GLFW.GLFW_KEY_V -> setOverview(!overview);
-            case GLFW.GLFW_KEY_G -> toggleAir();
-            case GLFW.GLFW_KEY_E -> erase = !erase;
-            case GLFW.GLFW_KEY_TAB -> drawerOpen = !drawerOpen;
-            case GLFW.GLFW_KEY_R -> {
+            case InputConstants.KEY_V -> setOverview(!overview);
+            case InputConstants.KEY_G -> toggleAir();
+            case InputConstants.KEY_E -> erase = !erase;
+            case InputConstants.KEY_TAB -> drawerOpen = !drawerOpen;
+            case InputConstants.KEY_R -> {
                 if (tool == T_PASTE) rot = (rot + 1) & 3;
                 else rotateCurrent();
             }
-            case GLFW.GLFW_KEY_F -> flipCurrent();
-            case GLFW.GLFW_KEY_X -> mirror ^= 1;
-            case GLFW.GLFW_KEY_Z -> mirror ^= 2;
-            case GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> {
+            case InputConstants.KEY_F -> flipCurrent();
+            case InputConstants.KEY_X -> mirror ^= 1;
+            case InputConstants.KEY_Z -> mirror ^= 2;
+            case InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> {
                 if (boxTool() && boxB != null) confirmBox();
                 else if (tool == T_SHAPE && shA != null) shapeClick();
                 else fillSelection(erase);
             }
-            case GLFW.GLFW_KEY_DELETE -> fillSelection(true);
-            case GLFW.GLFW_KEY_UP, GLFW.GLFW_KEY_DOWN -> {
+            case InputConstants.KEY_DELETE -> fillSelection(true);
+            case InputConstants.KEY_UP, InputConstants.KEY_DOWN -> {
                 if (boxTool() && boxB != null) {
                     boxManual = true;
-                    boxTop += key == GLFW.GLFW_KEY_UP ? 1 : -1;
+                    boxTop += key == InputConstants.KEY_UP ? 1 : -1;
                     return true;
                 }
                 if (tool == T_SHAPE && shB != null) {
                     shManual = true;
-                    shTop = Mth.clamp(shTop + (key == GLFW.GLFW_KEY_UP ? 1 : -1), shA.getY() - 256, shA.getY() + 256);
+                    shTop = Math.clamp(shTop + (key == InputConstants.KEY_UP ? 1 : -1), shA.getY() - 256, shA.getY() + 256);
                     return true;
                 }
                 if (selA == null) return true;
                 BlockPos b = selEnd();
-                selB = key == GLFW.GLFW_KEY_UP ? b.above() : b.below();
+                selB = key == InputConstants.KEY_UP ? b.above() : b.below();
             }
-            case GLFW.GLFW_KEY_LEFT_BRACKET -> size = Math.max(1, size - 1);
-            case GLFW.GLFW_KEY_RIGHT_BRACKET -> size = Math.min(MAX_WIDTH, size + 1);
+            case InputConstants.KEY_LBRACKET -> size = Math.max(1, size - 1);
+            case InputConstants.KEY_RBRACKET -> size = Math.min(MAX_WIDTH, size + 1);
             default -> { return false; }
         }
         return true;
     }
 
     @Override
-    public boolean charTyped(char c, int mods) {
+    public boolean charTyped(CharacterEvent e) {
+        int cp = e.codepoint();
         if (nameMode != 0) {
-            if (!Character.isISOControl(c) && c != '§' && nameText.length() < 60) nameText += c;
+            if (!Character.isISOControl(cp) && cp != '§' && nameText.length() < 60) nameText += e.codepointAsString();
             return true;
         }
         if (!searchFocus) return false;
-        if (Character.isISOControl(c) || c == '§') return true;
-        search += c;
+        if (Character.isISOControl(cp) || cp == '§') return true;
+        search += e.codepointAsString();
         gridScroll = 0;
         return true;
     }

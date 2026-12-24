@@ -2,7 +2,7 @@ package com.blackberry.spbuilding.client;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
  * 畫面的小工具：顏色照對話編輯器（VS Code 深色那一套）、圓角用實際像素畫（不會一格一格的鋸齒）。
@@ -39,13 +39,13 @@ final class SpUi {
     }
 
     /** 圓角矩形（GUI 座標；r = 圓角半徑） */
-    static void round(GuiGraphics g, float x, float y, float w, float h, float r, int col) {
+    static void round(GuiGraphicsExtractor g, float x, float y, float w, float h, float r, int col) {
         if (w <= 0 || h <= 0 || (col >>> 24) == 0) return;
         float s = scale();
         int px = Math.round(x * s), py = Math.round(y * s), pw = Math.round(w * s), ph = Math.round(h * s);
         int pr = Math.round(Math.min(r, Math.min(w, h) / 2f) * s);
-        g.pose().pushPose();
-        g.pose().scale(1f / s, 1f / s, 1f);
+        g.pose().pushMatrix();
+        g.pose().scale(1f / s, 1f / s);
         if (pr <= 0) {
             g.fill(px, py, px + pw, py + ph, col);
         } else {
@@ -57,28 +57,28 @@ final class SpUi {
                 g.fill(px + in, py + ph - 1 - i, px + pw - in, py + ph - i, col);
             }
         }
-        g.pose().popPose();
+        g.pose().popMatrix();
     }
 
     /** 有框線的圓角矩形（框線 1 個實際像素） */
-    static void card(GuiGraphics g, float x, float y, float w, float h, float r, int bg, int border) {
+    static void card(GuiGraphicsExtractor g, float x, float y, float w, float h, float r, int bg, int border) {
         float one = 1f / scale();
         round(g, x, y, w, h, r, border);
         round(g, x + one, y + one, w - 2 * one, h - 2 * one, Math.max(0, r - one), bg);
     }
 
     /** 一顆膠囊按鈕；回傳寬度 */
-    static void pill(GuiGraphics g, Font font, String label, float x, float y, float w, float h, int bg, int fg) {
+    static void pill(GuiGraphicsExtractor g, Font font, String label, float x, float y, float w, float h, int bg, int fg) {
         round(g, x, y, w, h, h / 2f, bg);
         text(g, font, label, x + (w - font.width(label)) / 2f, y + (h - 8) / 2f, fg);
     }
 
     /** 文字（可以是小數座標） */
-    static void text(GuiGraphics g, Font font, String s, float x, float y, int col) {
-        g.pose().pushPose();
-        g.pose().translate(x - (int) x, y - (int) y, 0);
-        g.drawString(font, s, (int) x, (int) y, col, false);
-        g.pose().popPose();
+    static void text(GuiGraphicsExtractor g, Font font, String s, float x, float y, int col) {
+        g.pose().pushMatrix();
+        g.pose().translate(x - (int) x, y - (int) y);
+        g.text(font, s, (int) x, (int) y, col, false);
+        g.pose().popMatrix();
     }
 
     /** 太長就截掉加 … */

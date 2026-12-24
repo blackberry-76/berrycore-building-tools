@@ -4,7 +4,7 @@ import com.blackberry.spbuilding.edit.SpEditServer;
 import com.blackberry.spbuilding.network.SpClipUpload;
 import com.blackberry.spbuilding.network.SpEditAction;
 import com.blackberry.spbuilding.network.SpStatusPayload;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
@@ -28,8 +28,8 @@ public class SpBuilding {
         });
     }
 
-    public static ResourceLocation id(String path) {
-        return ResourceLocation.fromNamespaceAndPath(MOD_ID, path);
+    public static Identifier id(String path) {
+        return Identifier.fromNamespaceAndPath(MOD_ID, path);
     }
 
     /** client 的 class 用反射叫（這個 class 兩邊都會載入，不能直接碰 client 的 class） */

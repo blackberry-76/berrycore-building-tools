@@ -3,7 +3,7 @@ package com.blackberry.spbuilding.client;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.CreativeModeTabs;
@@ -119,7 +119,7 @@ final class SpBlockCatalog {
 
     static Entry entry(Block b) {
         return ENTRIES.computeIfAbsent(b, blk -> {
-            ResourceLocation id = BuiltInRegistries.BLOCK.getKey(blk);
+            Identifier id = BuiltInRegistries.BLOCK.getKey(blk);
             ItemStack icon = blk.asItem() == Items.AIR ? ItemStack.EMPTY : new ItemStack(blk);
             String name = blk.getName().getString();
             return new Entry(blk, icon, name, id.toString(), (name + " " + id).toLowerCase(Locale.ROOT));

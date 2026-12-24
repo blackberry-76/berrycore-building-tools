@@ -13,6 +13,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.Permissions;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
@@ -112,7 +113,7 @@ public final class SpEditServer {
         ctx.enqueueWork(() -> {
             if (!(ctx.player() instanceof ServerPlayer p)) return;
             Session s = SESSIONS.computeIfAbsent(p.getUUID(), k -> new Session());
-            if (!p.hasPermissions(2)) {
+            if (!p.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)) {
                 sendStatus(p, s, "berry_sp_building.msg.need_op");
                 return;
             }
@@ -139,7 +140,7 @@ public final class SpEditServer {
                         case SpEditAction.COPY -> K_COPY;
                         default -> K_APPLY;
                     };
-                    s.jobs.addLast(new Job(kind, a, p.serverLevel()));
+                    s.jobs.addLast(new Job(kind, a, p.level()));
                 }
             }
         });
@@ -153,10 +154,12 @@ public final class SpEditServer {
             int total = en.pos.size();
             switch (cur.kind) {
                 case K_UNDO -> {
+                    // [0 .. cur.idx] 還沒復原，[cur.idx+1 .. total-1] 已經復原
                     if (cur.idx >= 0) s.undo.addLast(slice(en, 0, cur.idx + 1));
                     if (cur.idx + 1 < total) s.redo.addLast(slice(en, cur.idx + 1, total));
                 }
                 case K_REDO -> {
+                    // [0 .. cur.idx-1] 已經重做，[cur.idx .. total-1] 還沒重做
                     if (cur.idx > 0) s.undo.addLast(slice(en, 0, cur.idx));
                     if (cur.idx < total) s.redo.addLast(slice(en, cur.idx, total));
                 }
@@ -194,7 +197,7 @@ public final class SpEditServer {
         ctx.enqueueWork(() -> {
             if (!(ctx.player() instanceof ServerPlayer p)) return;
             Session s = SESSIONS.computeIfAbsent(p.getUUID(), k -> new Session());
-            if (!p.hasPermissions(2)) {
+            if (!p.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)) {
                 if (u.part() == 0) sendStatus(p, s, "berry_sp_building.msg.need_op");
                 return;
             }
@@ -435,7 +438,7 @@ public final class SpEditServer {
                 }
                 int x0 = Math.min(p1.getX(), p2.getX()), y0 = Math.min(p1.getY(), p2.getY()), z0 = Math.min(p1.getZ(), p2.getZ());
                 int sx = Math.abs(p1.getX() - p2.getX()) + 1, sy = Math.abs(p1.getY() - p2.getY()) + 1, sz = Math.abs(p1.getZ() - p2.getZ()) + 1;
-                int form = Mth.clamp(a.shape(), SpShape.F_BOX, SpShape.F_BALL), axis = Mth.clamp(a.mirror(), 0, 2);
+                int form = Math.clamp(a.shape(), SpShape.F_BOX, SpShape.F_BALL), axis = Math.clamp(a.mirror(), 0, 2);
                 boolean hollow = a.rot() == 1;
                 BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
                 for (int y = 0; y < sy; y++) {

@@ -1,7 +1,7 @@
 package com.blackberry.spbuilding.edit;
 
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
@@ -143,13 +143,14 @@ public final class SpClipIO {
 
     public static String stateString(BlockState s) {
         StringBuilder b = new StringBuilder(BuiltInRegistries.BLOCK.getKey(s.getBlock()).toString());
-        if (!s.getValues().isEmpty()) {
+        var props = s.getProperties();
+        if (!props.isEmpty()) {
             b.append('[');
             boolean first = true;
-            for (Map.Entry<Property<?>, Comparable<?>> e : s.getValues().entrySet()) {
+            for (Property<?> p : props) {
                 if (!first) b.append(',');
                 first = false;
-                b.append(e.getKey().getName()).append('=').append(valueName(e.getKey(), e.getValue()));
+                b.append(p.getName()).append('=').append(valueName(p, s.getValue(p)));
             }
             b.append(']');
         }
@@ -158,9 +159,9 @@ public final class SpClipIO {
 
     public static BlockState parse(String str) {
         int br = str.indexOf('[');
-        ResourceLocation rl = ResourceLocation.tryParse(br < 0 ? str : str.substring(0, br));
+        Identifier rl = Identifier.tryParse(br < 0 ? str : str.substring(0, br));
         if (rl == null || !BuiltInRegistries.BLOCK.containsKey(rl)) return AIR;
-        BlockState s = BuiltInRegistries.BLOCK.get(rl).defaultBlockState();
+        BlockState s = BuiltInRegistries.BLOCK.getValue(rl).defaultBlockState();
         if (br >= 0 && str.endsWith("]")) {
             for (String kv : str.substring(br + 1, str.length() - 1).split(",")) {
                 int eq = kv.indexOf('=');
