@@ -90,88 +90,142 @@ public final class SpEditServer {
         SpClip clip;
         int saved;
         /** 上傳中的存檔 */
-        int upId = -1, upNext;
+        int upId = -1, upNext, upParts;
+        long upAt;
         ByteArrayOutputStream up;
         /** 進編輯器前的遊戲模式（離開時切回去；null = 沒切過） */
         GameType before;
     }
 
-    /** 上傳的存檔最多幾個位元組（壓縮後） */
-    static final int MAX_UPLOAD = 32 * 1024 * 1024;
+    /** 上傳的存檔最多幾個位元組（壓縮後）與逾時時間 */
+    static final int MAX_UPLOAD = 16 * 1024 * 1024;
+    static final long UPLOAD_TIMEOUT_MS = 30_000L;
 
     private static final Map<UUID, Session> SESSIONS = new HashMap<>();
+    private static int rrCursor;
 
     private SpEditServer() {}
 
     // ── 收封包 ───────────────────────────────────────────────
 
     public static void handleAction(SpEditAction a, IPayloadContext ctx) {
-        if (!(ctx.player() instanceof ServerPlayer p)) return;
-        Session s = SESSIONS.computeIfAbsent(p.getUUID(), k -> new Session());
-        if (!p.hasPermissions(2)) {
-            sendStatus(p, s, "berry_sp_building.msg.need_op");
-            return;
-        }
-        switch (a.op()) {
-            case SpEditAction.HELLO -> sendStatus(p, s, "");
-            case SpEditAction.MODE -> {
-                if (a.special() == 1) enterEditor(p, s);
-                else leaveEditor(p, s);
+        ctx.enqueueWork(() -> {
+            if (!(ctx.player() instanceof ServerPlayer p)) return;
+            Session s = SESSIONS.computeIfAbsent(p.getUUID(), k -> new Session());
+            if (!p.hasPermissions(2)) {
+                sendStatus(p, s, "berry_sp_building.msg.need_op");
+                return;
             }
-            case SpEditAction.CANCEL -> {
-                int left = pending(s);
-                s.jobs.clear();
-                if (left > 0) sendStatus(p, s, "berry_sp_building.msg.stopped", left);
-                else sendStatus(p, s, "");
-            }
-            default -> {
-                if (s.jobs.size() >= MAX_JOBS) {
-                    sendStatus(p, s, "berry_sp_building.msg.too_many_jobs");
-                    return;
+            switch (a.op()) {
+                case SpEditAction.HELLO -> sendStatus(p, s, "");
+                case SpEditAction.MODE -> {
+                    if (a.special() == 1) enterEditor(p, s);
+                    else leaveEditor(p, s);
                 }
-                int kind = switch (a.op()) {
-                    case SpEditAction.UNDO -> K_UNDO;
-                    case SpEditAction.REDO -> K_REDO;
-                    case SpEditAction.COPY -> K_COPY;
-                    default -> K_APPLY;
-                };
-                s.jobs.addLast(new Job(kind, a, p.serverLevel()));
+                case SpEditAction.CANCEL -> {
+                    int left = pending(s);
+                    cancelJobs(s);
+                    if (left > 0) sendStatus(p, s, "berry_sp_building.msg.stopped", left);
+                    else sendStatus(p, s, "");
+                }
+                default -> {
+                    if (s.jobs.size() >= MAX_JOBS) {
+                        sendStatus(p, s, "berry_sp_building.msg.too_many_jobs");
+                        return;
+                    }
+                    int kind = switch (a.op()) {
+                        case SpEditAction.UNDO -> K_UNDO;
+                        case SpEditAction.REDO -> K_REDO;
+                        case SpEditAction.COPY -> K_COPY;
+                        default -> K_APPLY;
+                    };
+                    s.jobs.addLast(new Job(kind, a, p.serverLevel()));
+                }
+            }
+        });
+    }
+
+    /** 中止目前佇列並妥善保留已執行的復原 / 重做狀態，避免 Entry 遺失或 saved 計數漂移 */
+    private static void cancelJobs(Session s) {
+        Job cur = s.jobs.peekFirst();
+        if (cur != null && cur.started && !cur.done && cur.entry != null) {
+            Entry en = cur.entry;
+            int total = en.pos.size();
+            switch (cur.kind) {
+                case K_UNDO -> {
+                    if (cur.idx >= 0) s.undo.addLast(slice(en, 0, cur.idx + 1));
+                    if (cur.idx + 1 < total) s.redo.addLast(slice(en, cur.idx + 1, total));
+                }
+                case K_REDO -> {
+                    if (cur.idx > 0) s.undo.addLast(slice(en, 0, cur.idx));
+                    if (cur.idx < total) s.redo.addLast(slice(en, cur.idx, total));
+                }
+                case K_APPLY -> {
+                    if (en.pos.isEmpty()) s.undo.removeLastOccurrence(en);
+                }
+                default -> { }
             }
         }
+        s.jobs.clear();
+        s.up = null;
+        recountSaved(s);
+        trim(s);
+    }
+
+    private static Entry slice(Entry src, int from, int to) {
+        Entry out = new Entry(src.stroke, src.dim);
+        for (int i = from; i < to; i++) {
+            out.pos.add(src.pos.getLong(i));
+            out.before.add(src.before.get(i));
+            out.after.add(src.after.get(i));
+        }
+        return out;
+    }
+
+    private static void recountSaved(Session s) {
+        int n = 0;
+        for (Entry en : s.undo) n += en.pos.size();
+        for (Entry en : s.redo) n += en.pos.size();
+        s.saved = n;
     }
 
     /** client 把存檔上傳成剪貼簿（切成好幾份照順序來） */
     public static void handleUpload(SpClipUpload u, IPayloadContext ctx) {
-        if (!(ctx.player() instanceof ServerPlayer p)) return;
-        Session s = SESSIONS.computeIfAbsent(p.getUUID(), k -> new Session());
-        if (!p.hasPermissions(2)) {
-            if (u.part() == 0) sendStatus(p, s, "berry_sp_building.msg.need_op");
-            return;
-        }
-        if (u.part() == 0) {
-            s.upId = u.id();
-            s.upNext = 0;
-            s.up = new ByteArrayOutputStream();
-        }
-        if (s.up == null || u.id() != s.upId || u.part() != s.upNext) return;
-        if (s.up.size() + u.data().length > MAX_UPLOAD) {
+        ctx.enqueueWork(() -> {
+            if (!(ctx.player() instanceof ServerPlayer p)) return;
+            Session s = SESSIONS.computeIfAbsent(p.getUUID(), k -> new Session());
+            if (!p.hasPermissions(2)) {
+                if (u.part() == 0) sendStatus(p, s, "berry_sp_building.msg.need_op");
+                return;
+            }
+            if (u.part() == 0) {
+                s.upId = u.id();
+                s.upNext = 0;
+                s.upParts = u.parts();
+                s.upAt = System.currentTimeMillis();
+                s.up = new ByteArrayOutputStream();
+            }
+            if (s.up == null || u.id() != s.upId || u.part() != s.upNext || u.parts() != s.upParts) return;
+            if (s.up.size() + u.data().length > MAX_UPLOAD) {
+                s.up = null;
+                sendStatus(p, s, "berry_sp_building.msg.upload_too_large");
+                return;
+            }
+            s.upAt = System.currentTimeMillis();
+            s.up.write(u.data(), 0, u.data().length);
+            s.upNext++;
+            if (s.upNext < u.parts()) return;
+            byte[] all = s.up.toByteArray();
             s.up = null;
-            sendStatus(p, s, "berry_sp_building.msg.upload_too_large");
-            return;
-        }
-        s.up.write(u.data(), 0, u.data().length);
-        s.upNext++;
-        if (s.upNext < u.parts()) return;
-        byte[] all = s.up.toByteArray();
-        s.up = null;
-        try {
-            s.clip = SpClipIO.decode(all, MAX_COPY);
-            sendStatus(p, s, "");
-        } catch (SpClipIO.ClipException ex) {
-            sendStatus(p, s, ex.key, (Object[]) ex.args);
-        } catch (Exception ex) {
-            sendStatus(p, s, "berry_sp_building.msg.read_failed", ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
-        }
+            try {
+                s.clip = SpClipIO.decode(all, MAX_COPY);
+                sendStatus(p, s, "");
+            } catch (SpClipIO.ClipException ex) {
+                sendStatus(p, s, ex.key, (Object[]) ex.args);
+            } catch (Exception ex) {
+                sendStatus(p, s, "berry_sp_building.msg.read_failed", ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+            }
+        });
     }
 
     // ── 每 tick ───────────────────────────────────────────────
@@ -180,23 +234,41 @@ public final class SpEditServer {
     public static void onTick(ServerTickEvent.Post e) {
         if (SESSIONS.isEmpty()) return;
         MinecraftServer server = e.getServer();
-        long end = System.nanoTime() + BUDGET_NS;
-        int[] budget = {MAX_PER_TICK};
-        boolean out = false;
+        long nowMs = System.currentTimeMillis();
+        List<Map.Entry<UUID, Session>> active = new ArrayList<>();
         for (Map.Entry<UUID, Session> en : SESSIONS.entrySet()) {
             Session s = en.getValue();
-            if (s.jobs.isEmpty()) continue;
+            if (s.up != null && nowMs - s.upAt > UPLOAD_TIMEOUT_MS) s.up = null;
+            if (!s.jobs.isEmpty()) active.add(en);
+        }
+        if (active.isEmpty()) return;
+
+        int count = active.size();
+        int startIdx = Math.floorMod(rrCursor++, count);
+        long totalEnd = System.nanoTime() + BUDGET_NS;
+        int totalBudget = MAX_PER_TICK;
+
+        for (int k = 0; k < count; k++) {
+            long now = System.nanoTime();
+            if (totalBudget <= 0 || now >= totalEnd) break;
+            Map.Entry<UUID, Session> en = active.get((startIdx + k) % count);
+            Session s = en.getValue();
             ServerPlayer p = server.getPlayerList().getPlayer(en.getKey());
             if (p == null) {
-                s.jobs.clear();
+                cancelJobs(s);
                 continue;
             }
+            int remainingPlayers = count - k;
+            long sliceEnd = now + Math.max(250_000L, (totalEnd - now) / remainingPlayers);
+            int[] budget = {Math.max(1, totalBudget / remainingPlayers)};
+            int initialBudget = budget[0];
             String msgKey = null;
             List<String> msgArgs = List.of();
-            while (!s.jobs.isEmpty() && !out) {
+            boolean sliceOut = false;
+            while (!s.jobs.isEmpty() && !sliceOut) {
                 Job j = s.jobs.peekFirst();
                 if (!j.started) start(server, s, j);
-                if (!j.done) step(s, j, end, budget);
+                if (!j.done) step(s, j, sliceEnd, budget);
                 if (j.done) {
                     s.jobs.pollFirst();
                     finish(s, j);
@@ -205,13 +277,13 @@ public final class SpEditServer {
                         msgArgs = j.msgArgs;
                     }
                 } else {
-                    out = true;
+                    sliceOut = true;
                 }
             }
+            totalBudget -= (initialBudget - budget[0]);
             if (msgKey != null || s.jobs.isEmpty() || server.getTickCount() % 10 == 0) {
                 sendStatusList(p, s, msgKey == null ? "" : msgKey, msgKey == null ? List.of() : msgArgs);
             }
-            if (out) break;
         }
     }
 
@@ -254,10 +326,14 @@ public final class SpEditServer {
                     j.msg("berry_sp_building.msg.nothing_undo");
                     return;
                 }
-                j.entry = en;
                 j.level = server.getLevel(en.dim);
+                if (j.level == null) {
+                    s.saved = Math.max(0, s.saved - en.pos.size());
+                    j.done = true;
+                    return;
+                }
+                j.entry = en;
                 j.idx = en.pos.size() - 1;
-                if (j.level == null) j.done = true;
             }
             case K_REDO -> {
                 Entry en = s.redo.pollLast();
@@ -266,10 +342,14 @@ public final class SpEditServer {
                     j.msg("berry_sp_building.msg.nothing_redo");
                     return;
                 }
-                j.entry = en;
                 j.level = server.getLevel(en.dim);
+                if (j.level == null) {
+                    s.saved = Math.max(0, s.saved - en.pos.size());
+                    j.done = true;
+                    return;
+                }
+                j.entry = en;
                 j.idx = 0;
-                if (j.level == null) j.done = true;
             }
             case K_COPY -> {
                 j.done = true;
@@ -293,7 +373,8 @@ public final class SpEditServer {
                 }
                 Entry last = s.undo.peekLast();
                 int stroke = j.a.stroke();
-                if (stroke != 0 && last != null && last.stroke == stroke && last.dim == j.level.dimension() && s.redo.isEmpty()) {
+                if (stroke != 0 && last != null && last.stroke == stroke && last.dim == j.level.dimension()
+                        && s.redo.isEmpty() && last.pos.size() < MAX_SAVED / 2) {
                     j.entry = last;
                 } else {
                     j.entry = new Entry(stroke, j.level.dimension());
@@ -314,6 +395,7 @@ public final class SpEditServer {
         SpEditAction a = j.a;
         ServerLevel lvl = j.level;
         BlockState sel = Block.stateById(a.state());
+        if (sel == null) sel = AIR;
         switch (a.op()) {
             case SpEditAction.BRUSH -> {
                 int w = Math.max(1, Math.min(MAX_WIDTH, a.size()));

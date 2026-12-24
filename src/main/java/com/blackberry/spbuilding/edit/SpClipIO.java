@@ -27,7 +27,32 @@ import java.util.zip.GZIPOutputStream;
 public final class SpClipIO {
 
     private static final int MAGIC = 0x53504231; // "SPB1"
+    private static final int MAX_PALETTE_STR = 512;
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
+
+    /** 防止惡意 gzip 解壓縮炸彈 (Zip Bomb) 撐爆記憶體 */
+    private static final class LimitedInputStream extends InputStream {
+        private final InputStream in;
+        private long left;
+        LimitedInputStream(InputStream in, long limit) { this.in = in; this.left = limit; }
+        @Override
+        public int read() throws IOException {
+            if (left <= 0) throw new ClipException("berry_sp_building.msg.upload_too_large");
+            int r = in.read();
+            if (r >= 0) left--;
+            return r;
+        }
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (len <= 0) return 0;
+            if (left <= 0) throw new ClipException("berry_sp_building.msg.upload_too_large");
+            int n = in.read(b, off, (int) Math.min(len, left));
+            if (n > 0) left -= n;
+            return n;
+        }
+        @Override
+        public void close() throws IOException { in.close(); }
+    }
 
     public static final class ClipException extends IOException {
         public final String key;
@@ -74,16 +99,21 @@ public final class SpClipIO {
         return bos.toByteArray();
     }
 
-    /** maxVolume：超過就丟錯（避免讀到壞檔或太大的東西） */
+    /** maxVolume：超過就丟錯（避免讀到壞檔或太大的東西，並限制解壓後位元組防 Zip Bomb） */
     public static SpClip decode(byte[] data, long maxVolume) throws IOException {
-        try (DataInputStream in = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(data)))) {
+        long maxRawBytes = Math.max(4L * 1024 * 1024, maxVolume * 2L + 4L * 1024 * 1024);
+        try (DataInputStream in = new DataInputStream(new LimitedInputStream(new GZIPInputStream(new ByteArrayInputStream(data)), maxRawBytes))) {
             int[] d = header(in);
             long vol = (long) d[0] * d[1] * d[2];
             if (vol > maxVolume) throw new ClipException("berry_sp_building.msg.clip_too_large", vol, maxVolume);
             int n = in.readInt();
             if (n < 1 || n > 65535) throw new ClipException("berry_sp_building.msg.clip_bad_palette");
             BlockState[] palette = new BlockState[n];
-            for (int i = 0; i < n; i++) palette[i] = parse(in.readUTF());
+            for (int i = 0; i < n; i++) {
+                String str = in.readUTF();
+                if (str.length() > MAX_PALETTE_STR) throw new ClipException("berry_sp_building.msg.clip_bad_palette");
+                palette[i] = parse(str);
+            }
             SpClip c = new SpClip(d[0], d[1], d[2]);
             for (int i = 0; i < c.cells.length; i++) {
                 int id = in.readUnsignedShort();
@@ -97,7 +127,7 @@ public final class SpClipIO {
 
     /** 只讀大小（列檔案用）：{sx, sy, sz}；讀不到 = null */
     public static int[] dims(InputStream raw) {
-        try (DataInputStream in = new DataInputStream(new GZIPInputStream(raw))) {
+        try (DataInputStream in = new DataInputStream(new LimitedInputStream(new GZIPInputStream(raw), 64))) {
             return header(in);
         } catch (IOException e) {
             return null;

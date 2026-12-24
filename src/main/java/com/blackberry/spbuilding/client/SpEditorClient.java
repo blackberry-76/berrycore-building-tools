@@ -78,6 +78,10 @@ public final class SpEditorClient {
     @SubscribeEvent
     public static void onLogout(ClientPlayerNetworkEvent.LoggingOut e) {
         undo = redo = pending = clipX = clipY = clipZ = 0;
+        msg = "";
+        msgAt = 0L;
+        cam = Vec3.ZERO;
+        invVp = null;
         SpEditorScreen.resetWorldState();
     }
 
@@ -86,7 +90,8 @@ public final class SpEditorClient {
         if (!(Minecraft.getInstance().screen instanceof SpEditorScreen screen)) return;
         if (e.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
             cam = e.getCamera().getPosition();
-            invVp = new Matrix4f(e.getProjectionMatrix()).mul(e.getModelViewMatrix()).invert();
+            Matrix4f vp = new Matrix4f(e.getProjectionMatrix()).mul(e.getModelViewMatrix());
+            invVp = Math.abs(vp.determinant()) > 1e-12f ? vp.invert() : null;
         } else if (e.getStage() == RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
             screen.renderWorld(e);
         }
@@ -94,7 +99,7 @@ public final class SpEditorClient {
 
     /**
      * 俯瞰相機的位置（SpCameraMixin 每一幀叫）：編輯器開著、選了俯瞰時，鏡頭在玩家眼睛沿著視線往後退 camDistNow 格；
-     * 中間有方塊擋住就停在方塊前面。null = 不改（一般的第一人稱）。
+     * 觀察者模式下直接穿過後方方塊不反彈，避免模型背後靠近牆壁時視角突然跳動。null = 不改（一般的第一人稱）。
      */
     public static Vec3 overviewCamera(BlockGetter level, Entity entity, float partialTick) {
         Minecraft mc = Minecraft.getInstance();
@@ -104,8 +109,10 @@ public final class SpEditorClient {
         Vec3 eye = entity.getEyePosition(partialTick);
         Vec3 look = Vec3.directionFromRotation(entity.getViewXRot(partialTick), entity.getViewYRot(partialTick));
         Vec3 want = eye.subtract(look.scale(d));
-        BlockHitResult h = level.clip(new ClipContext(eye, want, ClipContext.Block.VISUAL, ClipContext.Fluid.NONE, CollisionContext.empty()));
-        if (h.getType() != HitResult.Type.MISS) want = h.getLocation().add(look.scale(0.3));
+        if (!entity.isSpectator()) {
+            BlockHitResult h = level.clip(new ClipContext(eye, want, ClipContext.Block.VISUAL, ClipContext.Fluid.NONE, CollisionContext.empty()));
+            if (h.getType() != HitResult.Type.MISS) want = h.getLocation().add(look.scale(0.3));
+        }
         return want;
     }
 
@@ -114,8 +121,10 @@ public final class SpEditorClient {
         Matrix4f inv = invVp;
         if (inv == null) return null;
         Minecraft mc = Minecraft.getInstance();
-        float nx = (float) (gx / mc.getWindow().getGuiScaledWidth() * 2.0 - 1.0);
-        float ny = (float) (1.0 - gy / mc.getWindow().getGuiScaledHeight() * 2.0);
+        int sw = mc.getWindow().getGuiScaledWidth(), sh = mc.getWindow().getGuiScaledHeight();
+        if (sw <= 0 || sh <= 0) return null;
+        float nx = (float) (gx / sw * 2.0 - 1.0);
+        float ny = (float) (1.0 - gy / sh * 2.0);
         Vector3f near = inv.transformProject(nx, ny, -1f, new Vector3f());
         Vector3f far = inv.transformProject(nx, ny, 1f, new Vector3f());
         Vec3 d = new Vec3(far.x - near.x, far.y - near.y, far.z - near.z);

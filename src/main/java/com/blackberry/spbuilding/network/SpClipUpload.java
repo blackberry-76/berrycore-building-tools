@@ -13,6 +13,7 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 public record SpClipUpload(int id, int part, int parts, byte[] data) implements CustomPacketPayload {
 
     public static final int PART = 30_000;
+    public static final int MAX_PARTS = 1200;
 
     public static final Type<SpClipUpload> TYPE = new Type<>(SpBuilding.id("clip_upload"));
 
@@ -22,6 +23,9 @@ public record SpClipUpload(int id, int part, int parts, byte[] data) implements 
             int id = ByteBufCodecs.VAR_INT.decode(b);
             int part = ByteBufCodecs.VAR_INT.decode(b);
             int parts = ByteBufCodecs.VAR_INT.decode(b);
+            if (parts < 1 || parts > MAX_PARTS || part < 0 || part >= parts) {
+                throw new IllegalArgumentException("clip_upload invalid part " + part + "/" + parts);
+            }
             int len = ByteBufCodecs.VAR_INT.decode(b);
             if (len < 0 || len > PART) throw new IllegalArgumentException("clip_upload too big: " + len);
             byte[] data = new byte[len];
@@ -31,6 +35,9 @@ public record SpClipUpload(int id, int part, int parts, byte[] data) implements 
 
         @Override
         public void encode(ByteBuf b, SpClipUpload p) {
+            if (p.data() == null || p.data().length > PART) {
+                throw new IllegalArgumentException("clip_upload encode overflow");
+            }
             ByteBufCodecs.VAR_INT.encode(b, p.id());
             ByteBufCodecs.VAR_INT.encode(b, p.part());
             ByteBufCodecs.VAR_INT.encode(b, p.parts());

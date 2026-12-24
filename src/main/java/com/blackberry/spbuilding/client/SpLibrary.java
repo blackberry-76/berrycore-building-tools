@@ -23,8 +23,8 @@ import java.util.stream.Stream;
 final class SpLibrary {
 
     static final String EXT = ".spb";
-    /** 讀檔上限（壓縮後的位元組） */
-    static final int MAX_FILE = 32 * 1024 * 1024;
+    /** 讀檔上限（壓縮後的位元組，與 server MAX_UPLOAD 對齊） */
+    static final int MAX_FILE = 16 * 1024 * 1024;
 
     record Entry(String name, Path path, boolean dir, int sx, int sy, int sz) {}
 
@@ -81,6 +81,7 @@ final class SpLibrary {
         dirs.sort(byName);
         files.sort(byName);
         dirs.addAll(files);
+        if (DIMS.size() > 256) DIMS.keySet().removeIf(p -> !Files.exists(p));
         return dirs;
     }
 
@@ -184,6 +185,7 @@ final class SpLibrary {
         if (!inside(e.path())) return outside();
         try {
             Files.move(e.path(), unique(e.path().getParent(), n, e.dir() ? "" : EXT));
+            DIMS.remove(e.path());
             changed();
             return null;
         } catch (IOException ex) {
@@ -198,6 +200,7 @@ final class SpLibrary {
         if (e.dir() && destDir.startsWith(e.path())) return I18n.get("berry_sp_building.lib.move_into_self");
         try {
             Files.move(e.path(), unique(destDir, e.name(), e.dir() ? "" : EXT));
+            DIMS.remove(e.path());
             changed();
             return null;
         } catch (IOException ex) {
@@ -213,6 +216,7 @@ final class SpLibrary {
             for (Path p : all) {
                 if (!inside(p)) return outside();
                 Files.deleteIfExists(p);
+                DIMS.remove(p);
             }
             changed();
             return null;

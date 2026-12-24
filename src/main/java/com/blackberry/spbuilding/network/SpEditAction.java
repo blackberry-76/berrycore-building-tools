@@ -29,12 +29,12 @@ public record SpEditAction(int op, int stroke, long a, long b, int state, int sh
             long a = b.readLong(), bb = b.readLong();
             int state = ByteBufCodecs.VAR_INT.decode(b);
             int shape = b.readByte(), special = b.readByte();
-            int size = ByteBufCodecs.VAR_INT.decode(b);
-            int height = ByteBufCodecs.VAR_INT.decode(b);
-            int density = b.readByte();
+            int size = Math.max(1, Math.min(64, ByteBufCodecs.VAR_INT.decode(b)));
+            int height = Math.max(1, Math.min(64, ByteBufCodecs.VAR_INT.decode(b)));
+            int density = Math.max(0, Math.min(100, (int) b.readByte()));
             boolean erase = b.readBoolean();
             long seed = b.readLong();
-            int rot = b.readByte(), mirror = b.readByte();
+            int rot = b.readByte() & 3, mirror = b.readByte() & 3;
             return new SpEditAction(op, stroke, a, bb, state, shape, special, size, height, density, erase, seed, rot, mirror);
         }
 

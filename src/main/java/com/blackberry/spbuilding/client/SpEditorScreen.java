@@ -33,7 +33,14 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.AttachFace;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.level.block.state.properties.StairsShape;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -103,7 +110,7 @@ public final class SpEditorScreen extends Screen {
     static int tool = T_BRUSH, shape = SpShape.SPHERE, special = SpShape.SOLID, size = 5, density = 100, fillMode;
     /** 筆刷高度（「寬高一起調」時不用，高 = 寬） */
     static int sizeY = 5;
-    static boolean erase, pasteAir, linkH = true, pillarRound = true;
+    static boolean erase, pasteAir, linkH = true, pillarRound = true, autoOrient = true;
     static int rot, mirror;
     static BlockState current = Blocks.STONE.defaultBlockState();
     static final List<BlockState> recent = new ArrayList<>();
@@ -139,7 +146,7 @@ public final class SpEditorScreen extends Screen {
     static boolean drawerOpen;
     static int modSel, groupSel;
     static String search = "";
-    static float gridScroll, modScroll;
+    static float gridScroll, modScroll, tabScroll;
     private static int strokeCounter = 1, uploadCounter;
     /** 右鍵取消貼上時回到哪個工具 */
     static int pasteReturn = T_SELECT;
@@ -198,10 +205,10 @@ public final class SpEditorScreen extends Screen {
     private String nameText = "";
     private SpLibrary.Entry nameEntry;
     private SpClip nameClip;
-    private float listX, listY, listW, listH, barRight, barTop;
+    private float listX, listY, listW, listH, barRight, barTop, topY = 32f;
     private double clickX, clickY;
     private List<Component> tip;
-    private float gridX, gridY, gridW, gridH, modX, modY, modW, modH;
+    private float gridX, gridY, gridW, gridH, modX, modY, modW, modH, tabX, tabY, tabW, tabH;
     private boolean gridVisible;
 
     public SpEditorScreen() {
@@ -262,11 +269,18 @@ public final class SpEditorScreen extends Screen {
         // 不要變暗 / 模糊：後面就是要編輯的世界
     }
 
-    /** 換世界時清掉跟世界有關的東西 */
+    /** 換世界時清掉跟世界有關的東西（並釋放鬼影快取陣列防記憶體殘留） */
     static void resetWorldState() {
-        selA = selB = boxA = boxB = shA = shB = null;
+        selA = selB = boxA = boxB = shA = shB = shLive = null;
         clip = null;
         gClip = null;
+        gRot = -1;
+        gMirror = -1;
+        gCount = 0;
+        gx = new int[0];
+        gy = new int[0];
+        gz = new int[0];
+        gs = new BlockState[0];
     }
 
     @Override
@@ -326,9 +340,7 @@ public final class SpEditorScreen extends Screen {
             Path f = recentFile();
             if (Files.exists(f)) {
                 for (String line : Files.readAllLines(f, StandardCharsets.UTF_8)) {
-                    ResourceLocation rl = ResourceLocation.tryParse(line.trim());
-                    if (rl == null || !BuiltInRegistries.BLOCK.containsKey(rl)) continue;
-                    BlockState s = BuiltInRegistries.BLOCK.get(rl).defaultBlockState();
+                    BlockState s = SpClipIO.parse(line.trim());
                     if (!s.isAir() && recent.size() < RECENT) recent.add(s);
                 }
             }
@@ -346,7 +358,7 @@ public final class SpEditorScreen extends Screen {
     private static void saveRecent() {
         try {
             List<String> lines = new ArrayList<>();
-            for (BlockState s : recent) lines.add(BuiltInRegistries.BLOCK.getKey(s.getBlock()).toString());
+            for (BlockState s : recent) lines.add(SpClipIO.stateString(s));
             Files.write(recentFile(), lines, StandardCharsets.UTF_8);
         } catch (Exception ignored) {
             // 存不了沒關係
@@ -362,6 +374,254 @@ public final class SpEditorScreen extends Screen {
         while (recent.size() > RECENT) recent.remove(recent.size() - 1);
     }
 
+    // ── 方向性與建築模組自訂屬性（原版階梯 / 半磚 / 原木 + Yuushya 等通用支援）──
+
+    private static final java.util.Set<String> CUSTOM_PROP_NAMES = java.util.Set.of(
+            "form", "pos", "position", "shape", "variant", "style", "part", "type", "layer", "model");
+
+    private static void syncRecentHead() {
+        if (!recent.isEmpty() && recent.get(0).getBlock() == current.getBlock()) recent.set(0, current);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Comparable<T>> Property<T> findPropByClass(BlockState s, Class<T> cls) {
+        for (Property<?> p : s.getProperties()) {
+            if (p.getValueClass() == cls) return (Property<T>) p;
+        }
+        return null;
+    }
+
+    private static Property<Direction> findFacingProp(BlockState s) {
+        Property<Direction> fallback = null;
+        for (Property<?> p : s.getProperties()) {
+            if (p.getValueClass() == Direction.class) {
+                @SuppressWarnings("unchecked") Property<Direction> dp = (Property<Direction>) p;
+                if ("facing".equals(p.getName())) return dp;
+                if (fallback == null) fallback = dp;
+            }
+        }
+        return fallback;
+    }
+
+    private static Property<Direction.Axis> findAxisProp(BlockState s) {
+        return findPropByClass(s, Direction.Axis.class);
+    }
+
+    private static List<Property<?>> findCustomProps(BlockState s) {
+        List<Property<?>> out = new ArrayList<>(2);
+        for (Property<?> p : s.getProperties()) {
+            Class<?> cls = p.getValueClass();
+            if (cls == Boolean.class || cls == Direction.class || cls == Direction.Axis.class
+                    || cls == Half.class || cls == SlabType.class || cls == StairsShape.class || cls == AttachFace.class) continue;
+            if (p == BlockStateProperties.ROTATION_16) continue;
+            if (p.getPossibleValues().size() < 2) continue;
+            if (CUSTOM_PROP_NAMES.contains(p.getName())) {
+                out.add(p);
+                if (out.size() >= 2) break;
+            }
+        }
+        return out;
+    }
+
+    private static <T extends Comparable<T>> BlockState cycleProp(BlockState s, Property<T> p) {
+        List<T> vals = new ArrayList<>(p.getPossibleValues());
+        if (vals.size() < 2) return s;
+        int idx = vals.indexOf(s.getValue(p));
+        return s.setValue(p, vals.get((idx + 1) % vals.size()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Comparable<T>> String propValName(BlockState s, Property<T> p) {
+        return p.getName(s.getValue(p));
+    }
+
+    private static boolean hasAutoFacing(BlockState s) {
+        return findFacingProp(s) != null;
+    }
+
+    private static boolean canRotate(BlockState s) {
+        return findFacingProp(s) != null
+                || findAxisProp(s) != null
+                || s.hasProperty(BlockStateProperties.ROTATION_16)
+                || s.rotate(Rotation.CLOCKWISE_90) != s;
+    }
+
+    private static boolean canFlipVertical(BlockState s) {
+        if (findPropByClass(s, Half.class) != null || findPropByClass(s, SlabType.class) != null
+                || findPropByClass(s, AttachFace.class) != null) return true;
+        Property<Direction> fp = findFacingProp(s);
+        if (fp != null) {
+            var vals = fp.getPossibleValues();
+            return vals.contains(Direction.UP) || vals.contains(Direction.DOWN);
+        }
+        return false;
+    }
+
+    private static boolean hasStairsShape(BlockState s) {
+        return findPropByClass(s, StairsShape.class) != null;
+    }
+
+    private static boolean hasBlockProps(BlockState s) {
+        return canRotate(s) || canFlipVertical(s) || hasStairsShape(s) || !findCustomProps(s).isEmpty();
+    }
+
+    /** 實際放置 / 預覽用的方塊狀態（開啟「自動朝向」時依玩家視角自動套用朝向，相容任何模組 Direction 屬性） */
+    private static BlockState effectiveCurrent() {
+        BlockState s = current;
+        if (!autoOrient) return s;
+        LocalPlayer p = Minecraft.getInstance().player;
+        if (p == null) return s;
+        Property<Direction> fp = findFacingProp(s);
+        if (fp == null) return s;
+        var vals = fp.getPossibleValues();
+        Direction horiz = p.getDirection();
+        boolean hasVert = vals.contains(Direction.UP) || vals.contains(Direction.DOWN);
+        if (hasVert) {
+            Direction want = p.getXRot() < -60f ? Direction.UP : p.getXRot() > 60f ? Direction.DOWN : horiz;
+            if (vals.contains(want)) return s.setValue(fp, want);
+        }
+        return vals.contains(horiz) ? s.setValue(fp, horiz) : s;
+    }
+
+    /** 順時針旋轉目前方塊（即使模組未覆寫 rotate 也能直接轉 Direction / Axis 屬性） */
+    private static void rotateCurrent() {
+        BlockState s = effectiveCurrent();
+        if (!canRotate(s)) return;
+        autoOrient = false;
+        Property<Direction.Axis> ap = findAxisProp(s);
+        Property<Direction> fp = findFacingProp(s);
+        if (ap != null && fp == null) {
+            current = cycleProp(s, ap);
+        } else if (s.hasProperty(BlockStateProperties.ROTATION_16)) {
+            current = s.setValue(BlockStateProperties.ROTATION_16, (s.getValue(BlockStateProperties.ROTATION_16) + 1) & 15);
+        } else if (fp != null) {
+            Direction cur = s.getValue(fp);
+            var vals = fp.getPossibleValues();
+            if (cur.getAxis() == Direction.Axis.Y) {
+                Direction next = vals.contains(Direction.NORTH) ? Direction.NORTH : cur;
+                current = s.setValue(fp, next);
+            } else {
+                BlockState rotState = s.rotate(Rotation.CLOCKWISE_90);
+                if (rotState != s) {
+                    current = rotState;
+                } else {
+                    Direction d = cur;
+                    for (int i = 0; i < 4; i++) {
+                        d = d.getClockWise();
+                        if (vals.contains(d)) { current = s.setValue(fp, d); break; }
+                    }
+                }
+            }
+        } else {
+            current = s.rotate(Rotation.CLOCKWISE_90);
+        }
+        syncRecentHead();
+    }
+
+    /** 切換上下倒置 / 半磚型態 / 附著面 / 六向方塊朝上朝下 / 原木軸向 */
+    private static void flipCurrent() {
+        BlockState s = effectiveCurrent();
+        Property<Half> hp = findPropByClass(s, Half.class);
+        Property<SlabType> sp = findPropByClass(s, SlabType.class);
+        Property<AttachFace> afp = findPropByClass(s, AttachFace.class);
+        Property<Direction> fp = findFacingProp(s);
+        Property<Direction.Axis> ap = findAxisProp(s);
+        if (hp != null) {
+            current = cycleProp(s, hp);
+        } else if (sp != null) {
+            current = cycleProp(s, sp);
+        } else if (afp != null) {
+            current = cycleProp(s, afp);
+        } else if (fp != null && (fp.getPossibleValues().contains(Direction.UP) || fp.getPossibleValues().contains(Direction.DOWN))) {
+            autoOrient = false;
+            Direction cur = s.getValue(fp);
+            var vals = fp.getPossibleValues();
+            Direction next = cur == Direction.UP ? (vals.contains(Direction.DOWN) ? Direction.DOWN : Direction.NORTH)
+                    : cur == Direction.DOWN ? (vals.contains(Direction.NORTH) ? Direction.NORTH : cur)
+                    : (vals.contains(Direction.UP) ? Direction.UP : vals.contains(Direction.DOWN) ? Direction.DOWN : cur);
+            if (vals.contains(next)) current = s.setValue(fp, next);
+        } else if (ap != null) {
+            rotateCurrent();
+            return;
+        } else {
+            return;
+        }
+        syncRecentHead();
+    }
+
+    /** 切換階梯形狀（直 / 內角 / 外角） */
+    private static void cycleStairsShape() {
+        BlockState s = effectiveCurrent();
+        Property<StairsShape> p = findPropByClass(s, StairsShape.class);
+        if (p == null) return;
+        current = cycleProp(s, p);
+        syncRecentHead();
+    }
+
+    private static void cycleCustomProp(Property<?> prop) {
+        BlockState s = effectiveCurrent();
+        if (!s.hasProperty(prop)) return;
+        current = cyclePropWildcard(s, prop);
+        syncRecentHead();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Comparable<T>> BlockState cyclePropWildcard(BlockState s, Property<?> p) {
+        return cycleProp(s, (Property<T>) p);
+    }
+
+    private static String dirLabel(Direction d) {
+        return switch (d) {
+            case NORTH -> tr("orient.n");
+            case EAST -> tr("orient.e");
+            case SOUTH -> tr("orient.s");
+            case WEST -> tr("orient.w");
+            case UP -> tr("orient.up");
+            case DOWN -> tr("orient.down");
+        };
+    }
+
+    private static String rotateBtnLabel(BlockState s) {
+        Property<Direction> fp = findFacingProp(s);
+        if (fp != null) return tr("orient.facing", dirLabel(s.getValue(fp)));
+        Property<Direction.Axis> ap = findAxisProp(s);
+        if (ap != null) return tr("orient.axis", s.getValue(ap).getName().toUpperCase());
+        if (s.hasProperty(BlockStateProperties.ROTATION_16)) {
+            return tr("orient.rot16", s.getValue(BlockStateProperties.ROTATION_16));
+        }
+        return tr("orient.rotate");
+    }
+
+    private static String flipBtnLabel(BlockState s) {
+        Property<Half> hp = findPropByClass(s, Half.class);
+        if (hp != null) {
+            return tr(s.getValue(hp) == Half.TOP ? "orient.half_top" : "orient.half_bottom");
+        }
+        Property<SlabType> sp = findPropByClass(s, SlabType.class);
+        if (sp != null) {
+            SlabType t = s.getValue(sp);
+            return tr(t == SlabType.TOP ? "orient.slab_top" : t == SlabType.DOUBLE ? "orient.slab_double" : "orient.slab_bottom");
+        }
+        Property<AttachFace> afp = findPropByClass(s, AttachFace.class);
+        if (afp != null) {
+            AttachFace f = s.getValue(afp);
+            return tr(f == AttachFace.CEILING ? "orient.face_ceiling" : f == AttachFace.FLOOR ? "orient.face_floor" : "orient.face_wall");
+        }
+        return tr("orient.flip_v");
+    }
+
+    private static String stairsShapeLabel(BlockState s) {
+        Property<StairsShape> p = findPropByClass(s, StairsShape.class);
+        if (p == null) return tr("orient.stairs_straight");
+        return switch (s.getValue(p)) {
+            case INNER_LEFT -> tr("orient.stairs_il");
+            case INNER_RIGHT -> tr("orient.stairs_ir");
+            case OUTER_LEFT -> tr("orient.stairs_ol");
+            case OUTER_RIGHT -> tr("orient.stairs_or");
+            default -> tr("orient.stairs_straight");
+        };
+    }
+
     // ── 送給 server ─────────────────────────────────────────────
 
     private static void send(SpEditAction a) {
@@ -373,7 +633,7 @@ public final class SpEditorScreen extends Screen {
     }
 
     private static SpEditAction action(int op, BlockPos a, BlockPos b, int strokeId, long seed, boolean er, int sp, int shp, int w, int h) {
-        return new SpEditAction(op, strokeId, a.asLong(), b == null ? 0L : b.asLong(), Block.getId(current), shp, sp,
+        return new SpEditAction(op, strokeId, a.asLong(), b == null ? 0L : b.asLong(), Block.getId(effectiveCurrent()), shp, sp,
                 w, h, density, er, seed, rot, mirror);
     }
 
@@ -556,7 +816,7 @@ public final class SpEditorScreen extends Screen {
     }
 
     private static void sendShape(int form, int axis, BlockPos a, BlockPos b, boolean hollow) {
-        send(new SpEditAction(SpEditAction.SHAPE, 0, a.asLong(), b.asLong(), Block.getId(current), form, special,
+        send(new SpEditAction(SpEditAction.SHAPE, 0, a.asLong(), b.asLong(), Block.getId(effectiveCurrent()), form, special,
                 1, 1, density, erase, ThreadLocalRandom.current().nextLong(), hollow ? 1 : 0, axis));
     }
 
@@ -619,6 +879,7 @@ public final class SpEditorScreen extends Screen {
         if (hover == null || mc.level == null) return;
         BlockState s = mc.level.getBlockState(hover.getBlockPos());
         if (s.isAir()) return;
+        if (hasAutoFacing(s)) autoOrient = false;
         choose(s);
         SpEditorClient.toast(tr("msg.picked", s.getBlock().getName().getString()));
     }
@@ -720,31 +981,40 @@ public final class SpEditorScreen extends Screen {
 
     private void drawTopBar(GuiGraphics g, int mx, int my) {
         float y = 6, h = 20;
+        String[] toolLabels = trAll(TOOL_NAME_KEYS);
+        String ov = tr("top.overview"), lb = tr("top.library"), ab = tr("top.air"), doneLab = tr("top.done");
+        String[] ur = {tr("top.undo"), tr("top.redo")};
+        String[] mode = {tr("top.draw"), tr("top.erase")};
+        float toolW = segmentedWidth(toolLabels);
+        float ow = font.width(ov) + 18, lw = font.width(lb) + 18, aw = font.width(ab) + 18;
+        float dw = font.width(doneLab) + 22, urW = segmentedWidth(ur), mw = segmentedWidth(mode);
+        float singleTotal = 6 + toolW + 6 + ow + 6 + lw + 6 + aw + 8 + mw + 6 + urW + 6 + h + 6 + dw + 6;
+        boolean twoRows = singleTotal > width;
+        topY = twoRows ? 56f : 32f;
 
-        // 工具
-        float x = segmented(g, mx, my, 6, y, trAll(TOOL_NAME_KEYS), tool, SpUi.ACC, i -> {
+        // 工具（第一排靠左）
+        float x = segmented(g, mx, my, 6, y, toolLabels, tool, SpUi.ACC, i -> {
             setTool(i);
             leftDown = false;
             pillarBase = null;
         }, TOOL_KEYS);
 
-        // 俯瞰（開 / 關）
-        String ov = tr("top.overview");
-        float ow = font.width(ov) + 18, ox = x + 6;
-        boolean ohv = in(mx, my, ox, y, ow, h);
-        SpUi.card(g, ox, y, ow, h, h / 2f, overview ? SpUi.ACC : ohv ? SpUi.S3 : SpUi.S1, overview ? SpUi.ACC : SpUi.LINE);
-        SpUi.text(g, font, ov, ox + 9, y + 6, overview ? SpUi.WHITE : SpUi.FG2);
-        hit(ox, y, ow, h, () -> setOverview(!overview));
+        // 俯瞰 / 存檔 / 憑空（寬螢幕放第一排，窄螢幕自動折到第二排靠左）
+        float ty = twoRows ? y + h + 4 : y;
+        float ox = twoRows ? 6 : x + 6;
+        boolean ohv = in(mx, my, ox, ty, ow, h);
+        SpUi.card(g, ox, ty, ow, h, h / 2f, overview ? SpUi.ACC : ohv ? SpUi.S3 : SpUi.S1, overview ? SpUi.ACC : SpUi.LINE);
+        SpUi.text(g, font, ov, ox + 9, ty + 6, overview ? SpUi.WHITE : SpUi.FG2);
+        hit(ox, ty, ow, h, () -> setOverview(!overview));
         if (ohv) tip = List.of(Component.literal(tr("top.overview.tip")), Component.literal(tr(overview ? "top.overview.on" : "top.overview.off")));
 
         // 存檔欄（開 / 關）：跟分類側欄同一邊，開一個就關另一個
-        String lb = tr("top.library");
-        float lw = font.width(lb) + 18, lx = ox + ow + 6;
+        float lx = ox + ow + 6;
         boolean lon = libOpen && !drawerOpen;
-        boolean lhv = in(mx, my, lx, y, lw, h);
-        SpUi.card(g, lx, y, lw, h, h / 2f, lon ? SpUi.ACC : lhv ? SpUi.S3 : SpUi.S1, lon ? SpUi.ACC : SpUi.LINE);
-        SpUi.text(g, font, lb, lx + 9, y + 6, lon ? SpUi.WHITE : SpUi.FG2);
-        hit(lx, y, lw, h, () -> {
+        boolean lhv = in(mx, my, lx, ty, lw, h);
+        SpUi.card(g, lx, ty, lw, h, h / 2f, lon ? SpUi.ACC : lhv ? SpUi.S3 : SpUi.S1, lon ? SpUi.ACC : SpUi.LINE);
+        SpUi.text(g, font, lb, lx + 9, ty + 6, lon ? SpUi.WHITE : SpUi.FG2);
+        hit(lx, ty, lw, h, () -> {
             if (lon) libOpen = false;
             else {
                 libOpen = true;
@@ -754,19 +1024,16 @@ public final class SpEditorScreen extends Screen {
         if (lhv) tip = List.of(Component.literal(tr("top.library.tip")), Component.literal(tr("top.library.desc")));
 
         // 憑空放（開 / 關）
-        String ab = tr("top.air");
-        float aw = font.width(ab) + 18, ax = lx + lw + 6;
-        boolean ahv = in(mx, my, ax, y, aw, h);
-        SpUi.card(g, ax, y, aw, h, h / 2f, airOn ? SpUi.ACC : ahv ? SpUi.S3 : SpUi.S1, airOn ? SpUi.ACC : SpUi.LINE);
-        SpUi.text(g, font, ab, ax + 9, y + 6, airOn ? SpUi.WHITE : SpUi.FG2);
-        hit(ax, y, aw, h, SpEditorScreen::toggleAir);
+        float ax = lx + lw + 6;
+        boolean ahv = in(mx, my, ax, ty, aw, h);
+        SpUi.card(g, ax, ty, aw, h, h / 2f, airOn ? SpUi.ACC : ahv ? SpUi.S3 : SpUi.S1, airOn ? SpUi.ACC : SpUi.LINE);
+        SpUi.text(g, font, ab, ax + 9, ty + 6, airOn ? SpUi.WHITE : SpUi.FG2);
+        hit(ax, ty, aw, h, SpEditorScreen::toggleAir);
         if (ahv) tip = List.of(Component.literal(tr("top.air.tip")), Component.literal(airOn
                 ? tr("top.air.on", airDist) : tr("top.air.off")));
 
-        // 右邊：完成、?、復原重做、畫 / 擦
+        // 第一排右邊：完成、?
         float rx = width - 6;
-        String doneLab = tr("top.done");
-        float dw = font.width(doneLab) + 22;
         rx -= dw;
         boolean hv = in(mx, my, rx, y, dw, h);
         SpUi.pill(g, font, doneLab, rx, y, dw, h, hv ? SpUi.mix(SpUi.ACC, SpUi.WHITE, 0.15f) : SpUi.ACC, SpUi.WHITE);
@@ -780,28 +1047,26 @@ public final class SpEditorScreen extends Screen {
         float hx = rx;
         hit(hx, y, h, h, () -> help = !help);
 
-        String[] ur = {tr("top.undo"), tr("top.redo")};
-        float urW = segmentedWidth(ur);
-        rx -= urW + 6;
-        float ux = rx + 2;
-        SpUi.card(g, rx, y, urW, h, h / 2f, SpUi.S1, SpUi.LINE);
+        // 復原重做、畫 / 擦（寬螢幕接在第一排左邊，窄螢幕折到第二排靠右）
+        float r2x = twoRows ? width - 6 : rx - 6;
+        r2x -= urW;
+        float ux = r2x + 2;
+        SpUi.card(g, r2x, ty, urW, h, h / 2f, SpUi.S1, SpUi.LINE);
         for (int i = 0; i < 2; i++) {
             float cw = font.width(ur[i]) + 14;
             boolean can = i == 0 ? SpEditorClient.undo > 0 : SpEditorClient.redo > 0;
-            boolean chv = in(mx, my, ux, y + 2, cw, h - 4);
-            if (chv && can) SpUi.round(g, ux, y + 2, cw, h - 4, (h - 4) / 2f, SpUi.S3);
-            SpUi.text(g, font, ur[i], ux + 7, y + 6, can ? SpUi.FG : SpUi.DIM);
+            boolean chv = in(mx, my, ux, ty + 2, cw, h - 4);
+            if (chv && can) SpUi.round(g, ux, ty + 2, cw, h - 4, (h - 4) / 2f, SpUi.S3);
+            SpUi.text(g, font, ur[i], ux + 7, ty + 6, can ? SpUi.FG : SpUi.DIM);
             int which = i;
-            hit(ux, y + 2, cw, h - 4, () -> { if (which == 0) undo(); else redo(); });
+            hit(ux, ty + 2, cw, h - 4, () -> { if (which == 0) undo(); else redo(); });
             if (chv) tip = List.of(Component.literal(tr(i == 0 ? "top.undo.tip" : "top.redo.tip")),
                     Component.literal(i == 0 ? tr("top.undo.count", SpEditorClient.undo) : tr("top.redo.count", SpEditorClient.redo)));
             ux += cw + 2;
         }
 
-        String[] mode = {tr("top.draw"), tr("top.erase")};
-        float mw = segmentedWidth(mode);
-        rx -= mw + 6;
-        segmented(g, mx, my, rx, y, mode, erase ? 1 : 0, erase ? SpUi.RED : SpUi.ACC, i -> erase = i == 1, new String[]{"E", "E"});
+        r2x -= mw + 6;
+        segmented(g, mx, my, r2x, ty, mode, erase ? 1 : 0, erase ? SpUi.RED : SpUi.ACC, i -> erase = i == 1, new String[]{"E", "E"});
     }
 
     private float segmentedWidth(String[] labels) {
@@ -833,7 +1098,7 @@ public final class SpEditorScreen extends Screen {
     // 左邊：工具設定
 
     private void drawToolPanel(GuiGraphics g, int mx, int my) {
-        float x = 6, y = 32, w = 132;
+        float x = 6, y = topY, w = 132;
         float maxH = height - y - 18 - 44;
         float h = Math.min(panelH, maxH);
         SpUi.card(g, x, y, w, h, 10, SpUi.BG, SpUi.LINE);
@@ -1101,12 +1366,85 @@ public final class SpEditorScreen extends Screen {
         SpUi.card(g, x, y, w, h, 12, SpUi.BG, SpUi.LINE);
         hit(x, y, w, h, null);
 
+        // 現在的方塊方向 / 狀態調整列（只有方向性方塊如階梯、半磚、原木等才會出現）
+        BlockState eff = effectiveCurrent();
+        boolean showProps = !erase && hasBlockProps(eff);
+        float nameY = y - 15;
+        if (showProps) {
+            float py = y - 16, ph = 14, pgap = 3;
+            List<String> labs = new ArrayList<>();
+            List<Runnable> acts = new ArrayList<>();
+            List<Boolean> ons = new ArrayList<>();
+            List<String> tips = new ArrayList<>();
+            if (canRotate(eff)) {
+                labs.add(rotateBtnLabel(eff));
+                acts.add(SpEditorScreen::rotateCurrent);
+                ons.add(false);
+                tips.add(tr("orient.rotate.tip"));
+            }
+            if (canFlipVertical(eff)) {
+                labs.add(flipBtnLabel(eff));
+                acts.add(SpEditorScreen::flipCurrent);
+                Property<Half> hp = findPropByClass(eff, Half.class);
+                Property<SlabType> sp = findPropByClass(eff, SlabType.class);
+                ons.add(hp != null && eff.getValue(hp) == Half.TOP || sp != null && eff.getValue(sp) != SlabType.BOTTOM);
+                tips.add(tr("orient.flip.tip"));
+            }
+            if (hasStairsShape(eff)) {
+                labs.add(stairsShapeLabel(eff));
+                acts.add(SpEditorScreen::cycleStairsShape);
+                Property<StairsShape> ssp = findPropByClass(eff, StairsShape.class);
+                ons.add(ssp != null && eff.getValue(ssp) != StairsShape.STRAIGHT);
+                tips.add(tr("orient.stairs.tip"));
+            }
+            for (Property<?> cp : findCustomProps(eff)) {
+                @SuppressWarnings("unchecked")
+                String val = propValName(eff, (Property) cp);
+                labs.add(cp.getName() + ":" + val);
+                acts.add(() -> cycleCustomProp(cp));
+                ons.add(false);
+                tips.add(tr("orient.custom.tip", cp.getName()));
+            }
+            if (hasAutoFacing(eff)) {
+                labs.add(tr(autoOrient ? "orient.auto_on" : "orient.auto_off"));
+                acts.add(() -> {
+                    if (autoOrient) {
+                        current = effectiveCurrent();
+                        autoOrient = false;
+                        syncRecentHead();
+                    } else {
+                        autoOrient = true;
+                    }
+                });
+                ons.add(autoOrient);
+                tips.add(tr("orient.auto.tip"));
+            }
+            float totalW = 0;
+            float[] ws = new float[labs.size()];
+            for (int i = 0; i < labs.size(); i++) {
+                ws[i] = font.width(labs.get(i)) + 12;
+                totalW += ws[i] + (i > 0 ? pgap : 0);
+            }
+            float px = (width - totalW) / 2f;
+            for (int i = 0; i < labs.size(); i++) {
+                boolean phv = in(mx, my, px, py, ws[i], ph);
+                boolean on = ons.get(i);
+                SpUi.card(g, px, py, ws[i], ph, ph / 2f, on ? SpUi.ACC : phv ? SpUi.S3 : SpUi.BG, on ? SpUi.ACC : SpUi.LINE);
+                SpUi.text(g, font, labs.get(i), px + 6, py + 3, on ? SpUi.WHITE : SpUi.FG);
+                hit(px, py, ws[i], ph, acts.get(i));
+                if (phv) tip = List.of(Component.literal(tips.get(i)));
+                px += ws[i] + pgap;
+            }
+            nameY = y - 31;
+            barTop = nameY;
+        }
+
         // 現在的方塊名字（在列的上面）
         String rawNm = current.getBlock().getName().getString();
         String nm = erase ? tr("bar.block_erase", rawNm) : rawNm;
         float nw = font.width(nm) + 14;
-        SpUi.card(g, (width - nw) / 2f, y - 15, nw, 13, 6.5f, SpUi.BG, SpUi.LINE);
-        SpUi.text(g, font, nm, (width - font.width(nm)) / 2f, y - 12, erase ? SpUi.RED : SpUi.FG);
+        SpUi.card(g, (width - nw) / 2f, nameY, nw, 13, 6.5f, SpUi.BG, SpUi.LINE);
+        SpUi.text(g, font, nm, (width - font.width(nm)) / 2f, nameY + 3, erase ? SpUi.RED : SpUi.FG);
 
         float cx = x + 8, cy = y + 3;
         SpUi.card(g, cx, cy, cur, cur, 7, SpUi.S2, erase ? SpUi.RED : SpUi.ACC);
@@ -1169,10 +1507,12 @@ public final class SpEditorScreen extends Screen {
     }
 
     private void drawDrawer(GuiGraphics g, int mx, int my) {
+        g.pose().pushPose();
+        g.pose().translate(0f, 0f, 220f);
         SpBlockCatalog.ensure();
         float dw = drawerWidth();
         float e = SpUi.ease(drawerT);
-        float x = width + 2 - (dw + 8) * e, y = 32, h = height - 32 - 18;
+        float x = width + 2 - (dw + 8) * e, y = topY, h = height - topY - 18;
         SpUi.card(g, x, y, dw, h, 12, SpUi.BG, SpUi.LINE);
         hit(x, y, dw, h, null);
 
@@ -1207,6 +1547,7 @@ public final class SpEditorScreen extends Screen {
         List<SpBlockCatalog.ModCat> mods = SpBlockCatalog.mods;
         if (mods.isEmpty()) {
             SpUi.text(g, font, tr("drawer.no_blocks"), x + 10, top, SpUi.DIM);
+            g.pose().popPose();
             return;
         }
         modSel = Mth.clamp(modSel, 0, mods.size() - 1);
@@ -1238,15 +1579,18 @@ public final class SpEditorScreen extends Screen {
                 modSel = which;
                 groupSel = 0;
                 gridScroll = 0;
+                tabScroll = 0;
                 search = "";
             });
         }
         g.disableScissor();
         g.fill((int) (lx + lw + 3), (int) top, (int) (lx + lw + 4), (int) bottom, SpUi.LINE);
 
-        // 右邊：分頁 + 格子
+        // 右邊：分頁（有高度上限 + 獨立可滾動，避免像 Yuushya 這種超多分頁把方塊格擠爆）+ 方塊格子
         float cx = lx + lw + 8, cw = x + dw - 6 - cx;
         float cy = top;
+        tabW = 0;
+        tabH = 0;
         List<SpBlockCatalog.Entry> list;
         if (!search.isEmpty()) {
             list = SpBlockCatalog.search(search);
@@ -1255,22 +1599,53 @@ public final class SpEditorScreen extends Screen {
         } else {
             SpBlockCatalog.ModCat m = mods.get(modSel);
             groupSel = Mth.clamp(groupSel, 0, m.groups.size());
-            float px = cx, py = cy, ch = 14;
-            for (int i = 0; i <= m.groups.size(); i++) {
+            int nTabs = m.groups.size() + 1;
+            String[] tLabs = new String[nTabs];
+            float[] tX = new float[nTabs], tY = new float[nTabs], tW = new float[nTabs];
+            float ch = 14, innerW = cw - 5, px = 0, py = 0;
+            for (int i = 0; i < nTabs; i++) {
                 String lab = i == 0 ? tr("drawer.all") : m.groups.get(i - 1).label;
-                lab = SpUi.fit(font, lab, (int) cw - 12);
+                lab = SpUi.fit(font, lab, (int) innerW - 12);
                 float pw = font.width(lab) + 12;
-                if (px + pw > cx + cw && px > cx) {
-                    px = cx;
+                if (px + pw > innerW && px > 0) {
+                    px = 0;
                     py += ch + 3;
                 }
-                boolean act = i == groupSel, hv = in(mx, my, px, py, pw, ch);
-                SpUi.pill(g, font, lab, px, py, pw, ch, act ? SpUi.ACC : hv ? SpUi.S3 : SpUi.S2, act ? SpUi.WHITE : SpUi.FG2);
-                int which = i;
-                hit(px, py, pw, ch, () -> { groupSel = which; gridScroll = 0; });
+                tLabs[i] = lab;
+                tX[i] = px;
+                tY[i] = py;
+                tW[i] = pw;
                 px += pw + 3;
             }
-            cy = py + ch + 6;
+            float tabTotal = py + ch;
+            float maxTabH = Math.max(31f, Math.min(54f, (bottom - top) * 0.36f));
+            float viewTabH = Math.min(tabTotal, maxTabH);
+            float maxTabScroll = Math.max(0f, tabTotal - viewTabH);
+            tabScroll = Mth.clamp(tabScroll, 0f, maxTabScroll);
+            tabX = cx;
+            tabY = top;
+            tabW = cw;
+            tabH = viewTabH;
+            float tabBot = top + viewTabH;
+            g.enableScissor((int) cx, (int) top, (int) (cx + cw), (int) tabBot);
+            for (int i = 0; i < nTabs; i++) {
+                float ry = top + tY[i] - tabScroll;
+                if (ry + ch <= top || ry >= tabBot) continue;
+                float rx = cx + tX[i], rw = tW[i];
+                float vy = Math.max(ry, top), vh = Math.min(ry + ch, tabBot) - vy;
+                boolean act = i == groupSel, hv = in(mx, my, rx, vy, rw, vh);
+                SpUi.pill(g, font, tLabs[i], rx, ry, rw, ch, act ? SpUi.ACC : hv ? SpUi.S3 : SpUi.S2, act ? SpUi.WHITE : SpUi.FG2);
+                int which = i;
+                if (vh > 0) hit(rx, vy, rw, vh, () -> { groupSel = which; gridScroll = 0; });
+            }
+            g.disableScissor();
+            if (maxTabScroll > 0) {
+                float sth = Math.max(12f, viewTabH * viewTabH / tabTotal);
+                float sty = top + (viewTabH - sth) * (tabScroll / maxTabScroll);
+                SpUi.round(g, cx + cw - 2, sty, 2, sth, 1, SpUi.LINE2);
+            }
+            g.fill((int) cx, (int) (tabBot + 2), (int) (cx + cw), (int) (tabBot + 3), SpUi.LINE);
+            cy = tabBot + 6;
             list = groupSel == 0 ? m.all : m.groups.get(groupSel - 1).list;
         }
 
@@ -1280,37 +1655,40 @@ public final class SpEditorScreen extends Screen {
         gridX = cx;
         gridY = cy;
         gridW = cw;
-        gridH = bottom - cy;
-        gridVisible = true;
+        gridH = Math.max(0f, bottom - cy);
+        gridVisible = gridH > 4f;
         float maxScroll = Math.max(0, rows * (cell + gap) - gridH);
         gridScroll = Mth.clamp(gridScroll, 0, maxScroll);
-        g.enableScissor((int) cx, (int) cy, (int) (cx + cw), (int) bottom);
-        int firstRow = Math.max(0, (int) (gridScroll / (cell + gap)));
-        int lastRow = Math.min(rows - 1, (int) ((gridScroll + gridH) / (cell + gap)) + 1);
-        for (int r = firstRow; r <= lastRow; r++) {
-            for (int c = 0; c < cols; c++) {
-                int i = r * cols + c;
-                if (i >= list.size()) break;
-                SpBlockCatalog.Entry en = list.get(i);
-                float px = cx + c * (cell + gap), py = cy + r * (cell + gap) - gridScroll;
-                boolean hv = in(mx, my, px, py, cell, cell) && my >= cy && my < bottom;
-                boolean sel = en.block() == current.getBlock();
-                if (sel) SpUi.card(g, px, py, cell, cell, 5, SpUi.S2, SpUi.ACC);
-                else SpUi.round(g, px, py, cell, cell, 5, hv ? SpUi.S3 : SpUi.S1);
-                if (!en.icon().isEmpty()) g.renderItem(en.icon(), (int) px + 2, (int) py + 2);
-                else icon(g, en.block().defaultBlockState(), px + 2, py + 2);
-                if (hv) tip = List.of(Component.literal(en.name()), Component.literal(en.id()).withStyle(st -> st.withColor(0x7f7f88)));
-                float vy = Math.max(py, cy), vh = Math.min(py + cell, bottom) - vy;
-                if (vh > 0) hit(px, vy, cell, vh, () -> choose(en.block().defaultBlockState()));
+        if (gridVisible) {
+            g.enableScissor((int) cx, (int) cy, (int) (cx + cw), (int) bottom);
+            int firstRow = Math.max(0, (int) (gridScroll / (cell + gap)));
+            int lastRow = Math.min(rows - 1, (int) ((gridScroll + gridH) / (cell + gap)) + 1);
+            for (int r = firstRow; r <= lastRow; r++) {
+                for (int c = 0; c < cols; c++) {
+                    int i = r * cols + c;
+                    if (i >= list.size()) break;
+                    SpBlockCatalog.Entry en = list.get(i);
+                    float px = cx + c * (cell + gap), py = cy + r * (cell + gap) - gridScroll;
+                    boolean hv = in(mx, my, px, py, cell, cell) && my >= cy && my < bottom;
+                    boolean sel = en.block() == current.getBlock();
+                    if (sel) SpUi.card(g, px, py, cell, cell, 5, SpUi.S2, SpUi.ACC);
+                    else SpUi.round(g, px, py, cell, cell, 5, hv ? SpUi.S3 : SpUi.S1);
+                    if (!en.icon().isEmpty()) g.renderItem(en.icon(), (int) px + 2, (int) py + 2);
+                    else icon(g, en.block().defaultBlockState(), px + 2, py + 2);
+                    if (hv) tip = List.of(Component.literal(en.name()), Component.literal(en.id()).withStyle(st -> st.withColor(0x7f7f88)));
+                    float vy = Math.max(py, cy), vh = Math.min(py + cell, bottom) - vy;
+                    if (vh > 0) hit(px, vy, cell, vh, () -> choose(en.block().defaultBlockState()));
+                }
+            }
+            g.disableScissor();
+            if (list.isEmpty()) SpUi.text(g, font, tr("drawer.not_found"), cx + 2, cy + 4, SpUi.DIM);
+            if (maxScroll > 0) {
+                float th = Math.max(16, gridH * gridH / (rows * (cell + gap)));
+                float ty = cy + (gridH - th) * (gridScroll / maxScroll);
+                SpUi.round(g, x + dw - 4, ty, 2, th, 1, SpUi.LINE2);
             }
         }
-        g.disableScissor();
-        if (list.isEmpty()) SpUi.text(g, font, tr("drawer.not_found"), cx + 2, cy + 4, SpUi.DIM);
-        if (maxScroll > 0) {
-            float th = Math.max(16, gridH * gridH / (rows * (cell + gap)));
-            float ty = cy + (gridH - th) * (gridScroll / maxScroll);
-            SpUi.round(g, x + dw - 4, ty, 2, th, 1, SpUi.LINE2);
-        }
+        g.pose().popPose();
     }
 
     // 右邊：存檔欄
@@ -1318,7 +1696,7 @@ public final class SpEditorScreen extends Screen {
     private float nameBX, nameBY, nameBW, nameBH;
 
     private void drawLibrary(GuiGraphics g, int mx, int my) {
-        float w = 140, x = width - 6 - w, y = 32;
+        float w = 140, x = width - 6 - w, y = topY;
         listW = 0;
         if (!libOpen) return;
         // 下面的方塊列擋到就停在它上面；畫面太矮就蓋過去（不要整個不見）
@@ -1626,7 +2004,7 @@ public final class SpEditorScreen extends Screen {
         if (SpEditorClient.msg.isEmpty() || age > 3500) return;
         float a = age > 3000 ? 1f - (age - 3000) / 500f : Math.min(1f, age / 120f);
         String s = SpEditorClient.msg;
-        float w = font.width(s) + 20, x = (width - w) / 2f, y = 32 + (1f - SpUi.ease(Math.min(1f, age / 200f))) * -6f;
+        float w = font.width(s) + 20, x = (width - w) / 2f, y = topY + (1f - SpUi.ease(Math.min(1f, age / 200f))) * -6f;
         SpUi.card(g, x, y, w, 18, 9, SpUi.alpha(SpUi.S2, a), SpUi.alpha(SpUi.LINE2, a));
         if (a > 0.05f) SpUi.text(g, font, s, x + 10, y + 5, SpUi.alpha(SpUi.FG, a));
     }
@@ -1635,7 +2013,7 @@ public final class SpEditorScreen extends Screen {
         float a = SpUi.ease(helpT);
         g.fill(0, 0, width, height, SpUi.alpha(0x88000000, a));
         String[] keys = {
-                "move", "look", "cancel", "overview", "tools", "draw_erase", "size_density",
+                "move", "look", "cancel", "overview", "tools", "draw_erase", "block_orient", "size_density",
                 "box_fill", "pillar", "shape", "air", "mode", "pick", "catalog",
                 "undo_redo", "select", "paste", "library", "close"
         };
@@ -1666,6 +2044,19 @@ public final class SpEditorScreen extends Screen {
         PoseStack ps = e.getPoseStack();
         Vec3 cam = e.getCamera().getPosition();
         MultiBufferSource.BufferSource buf = mc.renderBuffers().bufferSource();
+
+        // 方向性方塊（階梯、半磚、原木等）即時 3D 朝向預覽
+        BlockState effBlock = effectiveCurrent();
+        if (!erase && target != null && hasBlockProps(effBlock)
+                && (tool == T_BRUSH || tool == T_PILLAR || tool == T_SHAPE && shA == null)) {
+            ps.pushPose();
+            ps.translate(target.getX() - cam.x + 0.5, target.getY() - cam.y + 0.5, target.getZ() - cam.z + 0.5);
+            ps.scale(0.94f, 0.94f, 0.94f);
+            ps.translate(-0.5, -0.5, -0.5);
+            mc.getBlockRenderer().renderSingleBlock(effBlock, ps, buf, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+            ps.popPose();
+            buf.endBatch();
+        }
 
         // 貼上：半透明感的縮小方塊（太大只畫外框）
         if (tool == T_PASTE && target != null && clip != null && SpEditorClient.clipX > 0) {
@@ -2028,6 +2419,10 @@ public final class SpEditorScreen extends Screen {
     @Override
     public boolean mouseScrolled(double mx, double my, double sx, double sy) {
         if (sy == 0) return true;
+        if (drawerT > 0.5f && tabW > 0 && mx >= tabX && mx < tabX + tabW && my >= tabY && my < tabY + tabH) {
+            tabScroll -= (float) sy * 18f * 2f;
+            return true;
+        }
         if (gridVisible && mx >= gridX && mx < gridX + gridW && my >= gridY && my < gridY + gridH) {
             gridScroll -= (float) sy * 22f * 2f;
             return true;
@@ -2127,7 +2522,11 @@ public final class SpEditorScreen extends Screen {
             case GLFW.GLFW_KEY_G -> toggleAir();
             case GLFW.GLFW_KEY_E -> erase = !erase;
             case GLFW.GLFW_KEY_TAB -> drawerOpen = !drawerOpen;
-            case GLFW.GLFW_KEY_R -> rot = (rot + 1) & 3;
+            case GLFW.GLFW_KEY_R -> {
+                if (tool == T_PASTE) rot = (rot + 1) & 3;
+                else rotateCurrent();
+            }
+            case GLFW.GLFW_KEY_F -> flipCurrent();
             case GLFW.GLFW_KEY_X -> mirror ^= 1;
             case GLFW.GLFW_KEY_Z -> mirror ^= 2;
             case GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> {
